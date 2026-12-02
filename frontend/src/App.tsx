@@ -1,3 +1,4 @@
+// frontend/src/App.tsx
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { Toaster } from "react-hot-toast";
 import DailyLog from "./pages/DailyLog";
@@ -7,7 +8,7 @@ import MealHistory from "./pages/MealHistory";
 import CalendarView from "./pages/CalendarView";
 import WorkoutPlan from "./pages/WorkoutPlan";
 import WeightTracker from "./pages/WeightTracker";
-import Settings from "./pages/Settings"; // 🌟 1. นำเข้าหน้า Settings ตรงนี้
+import Settings from "./pages/Settings";
 
 function App() {
   return (
@@ -15,19 +16,29 @@ function App() {
       <Toaster
         position="top-right"
         toastOptions={{
+          duration: 2800,
           style: {
             fontFamily: "var(--font-body)",
             fontSize: "14px",
-            borderRadius: "8px",
-            padding: "16px",
-            boxShadow: "0 4px 12px rgba(0,0,0,0.05)",
-            border: "1px solid var(--tertiary-fixed)",
-            color: "var(--on-surface)",
+            fontWeight: 500,
+            borderRadius: "16px",
+            padding: "12px 18px",
+            background: "rgba(255, 255, 255, 0.94)",
+            backdropFilter: "blur(10px)",
+            boxShadow: "0 12px 30px -6px rgba(30, 150, 101, 0.16)",
+            border: "1px solid #d9f4e5",
+            color: "#1b2e26",
           },
           success: {
             iconTheme: {
-              primary: "#2196f3",
-              secondary: "white",
+              primary: "#2bb67d",
+              secondary: "#ffffff",
+            },
+          },
+          error: {
+            iconTheme: {
+              primary: "#e5536b",
+              secondary: "#ffffff",
             },
           },
         }}

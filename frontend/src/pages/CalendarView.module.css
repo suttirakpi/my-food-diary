@@ -1,268 +1,449 @@
 /* frontend/src/pages/CalendarView.module.css */
-.contentWrapper {
-  max-width: 1000px;
-  margin: 0 auto;
-  width: 100%;
-}
-
-.pageHeader {
-  margin-bottom: 32px;
-}
-
-.pageHeader h1 {
-  font-family: var(--font-heading);
-  font-size: 32px;
-  color: #0f172a;
-  margin-top: 0;
-  margin-bottom: 8px;
-}
-
-.pageHeader p {
-  color: #64748b;
-  margin: 0;
-  font-size: 16px;
-  font-weight: 500;
-}
-
-.calendarCard {
-  background-color: white;
-  border-radius: 24px;
-  padding: 32px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.03);
-  border: 1px solid #f1f5f9;
-}
-
-.calendarHeader {
+.header {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  margin-bottom: 32px;
-  padding: 0 16px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-bottom: 18px;
 }
 
-.calendarHeader h2 {
-  margin: 0;
-  font-family: var(--font-heading);
-  font-size: 28px;
-  color: #0f172a;
+.title {
+  font-family: var(--font-display);
+  font-size: 26px;
+  font-weight: 800;
+  color: var(--text-main);
+  letter-spacing: -0.02em;
+}
+
+.subtitle {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.monthNav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--bg-surface);
+  padding: 6px 8px;
+  border-radius: 16px;
+  border: 1px solid var(--border-soft);
+  box-shadow: var(--shadow-soft);
 }
 
 .navBtn {
-  background-color: #f8fafc;
-  border: 1px solid #e2e8f0;
-  color: #334155;
-  width: 48px;
-  height: 48px;
-  border-radius: 16px;
-  display: flex;
-  justify-content: center;
-  align-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  border: 1px solid var(--border-soft);
+  background: var(--mint-50);
+  color: var(--mint-600);
+  font-weight: 700;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: background 0.18s ease;
 }
 
 .navBtn:hover {
-  background-color: #10b981;
-  border-color: #10b981;
-  color: white;
-  transform: translateY(-2px);
+  background: var(--mint-100);
 }
 
-.calendarGrid {
-  display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  gap: 12px;
-}
-
-.dayName {
+.monthLabel {
+  min-width: 138px;
   text-align: center;
   font-weight: 700;
-  color: #64748b;
-  padding: 10px 0;
-  text-transform: uppercase;
-  font-size: 13px;
-  letter-spacing: 1px;
+  font-size: 14.5px;
+  color: var(--text-main);
 }
 
-.dayCell {
-  min-height: 145px; /* 🌟 เพิ่มความสูงเพื่อรองรับ 6 บรรทัด */
-  background: #f8fafc;
-  border: 2px solid transparent;
-  border-radius: 16px;
-  padding: 10px;
-  display: flex;
-  flex-direction: column;
-  transition: all 0.2s;
-  position: relative;
+.todayBtn {
+  padding: 7px 12px;
+  border-radius: 11px;
+  border: none;
+  background: linear-gradient(135deg, #3ac389 0%, #1e9665 100%);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
 }
 
-.borderGreen {
-  border-color: #34d399 !important;
-  background-color: #ecfdf5;
+/* Monthly Summary Strip */
+.summaryStrip {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  margin-bottom: 18px;
 }
 
-.borderRed {
-  border-color: #fca5a5 !important;
-  background-color: #fef2f2;
-}
-
-.borderDefault {
-  border-color: #e2e8f0;
-}
-
-.today {
-  background-color: white;
-  box-shadow: 0 0 0 2px #10b981 inset;
-}
-
-.dayNumber {
-  font-size: 15px;
-  font-weight: 800;
-  color: #334155;
-  margin-bottom: 8px;
-}
-
-.statsGrid {
+.summaryCard {
+  padding: 14px 16px;
+  border-radius: 18px;
+  border: 1px solid var(--border-soft);
+  box-shadow: var(--shadow-soft);
   display: flex;
   flex-direction: column;
   gap: 4px;
-  margin-top: auto;
 }
 
-.statItem {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 11px;
+.summaryCard span {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.summaryCard strong {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--text-main);
+}
+
+.sumGreen {
+  background: linear-gradient(135deg, #ffffff 0%, #e9f9f0 100%);
+  border-color: var(--mint-200);
+}
+
+.sumRose {
+  background: linear-gradient(135deg, #ffffff 0%, #fff1f3 100%);
+  border-color: #fecdd3;
+}
+
+.sumNeutral {
+  background: #ffffff;
+}
+
+.sumMint {
+  background: linear-gradient(135deg, #ffffff 0%, #eef7ff 100%);
+  border-color: #cfe7fc;
+}
+
+/* Calendar Container */
+.calendarCard {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-lg);
+  padding: 18px;
+  box-shadow: var(--shadow-soft);
+}
+
+.calendarScroll {
+  overflow-x: auto;
+}
+
+.weekdayRow {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(112px, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.weekdayCell {
+  text-align: center;
+  font-size: 12.5px;
   font-weight: 700;
-  line-height: 1.2;
-  padding: 2px 6px;
+  color: var(--text-muted);
+  padding: 6px 0;
+}
+
+.daysGrid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(112px, 1fr));
+  gap: 10px;
+}
+
+.blankCell {
+  min-height: 124px;
+  border-radius: 16px;
+  background: #fafdfb;
+  opacity: 0.5;
+}
+
+.dayCell {
+  min-height: 124px;
+  padding: 10px;
+  border-radius: 16px;
+  background: #ffffff;
+  border: 2px solid var(--border-soft);
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.dayCell:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-hover);
+}
+
+/* Color-coded Borders */
+.daySuccess {
+  border-color: #4cc892;
+  background: linear-gradient(180deg, #ffffff 0%, #f1fbf5 100%);
+}
+
+.dayOver {
+  border-color: #fb7185;
+  background: linear-gradient(180deg, #ffffff 0%, #fff4f6 100%);
+}
+
+.dayPartial {
+  border-color: #bae6fd;
+  background: #f8fcff;
+}
+
+.dayEmpty {
+  border-color: #edf5f0;
+  background: #fcfefd;
+}
+
+.dayToday {
+  box-shadow: 0 0 0 3px rgba(43, 182, 125, 0.25);
+}
+
+.dayTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.dayNum {
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.todayNum {
+  background: var(--mint-500);
+  color: #ffffff;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+}
+
+.statusDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.dotOk {
+  background: #2bb67d;
+}
+
+.dotOver {
+  background: #e5536b;
+}
+
+.metricsList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pillCal {
+  background: var(--mint-100);
+  color: var(--mint-600);
+}
+
+.pillBurn {
+  background: var(--pastel-rose-bg);
+  color: var(--pastel-rose-text);
+}
+
+.pillWater {
+  background: var(--pastel-sky-bg);
+  color: var(--pastel-sky-text);
+}
+
+.macroMiniRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 1px;
+}
+
+.miniP,
+.miniC,
+.miniF {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
   border-radius: 6px;
 }
 
-/* 🌟 สีพื้นหลังอ่อนๆ ให้แต่ละค่า */
-.labelCal {
-  color: #047857;
-  background-color: rgba(16, 185, 129, 0.1);
-}
-.labelBurn {
-  color: #b91c1c;
-  background-color: rgba(239, 68, 68, 0.1);
-}
-.labelWater {
-  color: #0369a1;
-  background-color: rgba(14, 165, 233, 0.1);
-}
-.labelProtein {
-  color: #b45309;
-  background-color: rgba(245, 158, 11, 0.1);
-}
-.labelCarbs {
-  color: #0284c7;
-  background-color: rgba(2, 132, 199, 0.1);
-} /* 🌟 สีฟ้าสำหรับคาร์บ */
-.labelFats {
-  color: #c2410c;
-  background-color: rgba(194, 65, 12, 0.1);
-} /* 🌟 สีส้มเข้มสำหรับไขมัน */
-
-.blankCell {
-  min-height: 145px;
+.miniP {
+  background: #e2f7ec;
+  color: #168055;
 }
 
-@media (max-width: 768px) {
-  .calendarGrid {
-    gap: 6px;
-  }
-  .calendarCard {
-    padding: 16px;
-    border-radius: 20px;
-  }
-  .dayCell {
-    min-height: 125px; /* 🌟 เพิ่มความสูงในจอมือถือ */
-    padding: 4px;
-    border-radius: 8px;
-  }
-  .statItem {
-    font-size: 9px;
-    flex-direction: column;
-    align-items: flex-start;
-    padding: 2px 4px;
-  }
-  .statItem span:last-child {
-    align-self: flex-end;
-  }
-  .dayNumber {
-    font-size: 12px;
-  }
-  .blankCell {
-    min-height: 125px;
-  }
+.miniC {
+  background: #e5f3ff;
+  color: #1d75bd;
 }
 
-/* =========================================
-   ⏳ ระบบ Loading Screen 
-========================================= */
-.loadingOverlay {
+.miniF {
+  background: #fff0e2;
+  color: #d66829;
+}
+
+.noLogLabel {
+  margin-top: auto;
+  color: #cbd5d0;
+  font-size: 12px;
+}
+
+/* Detail Modal */
+.modalBackdrop {
   position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background-color: rgba(255, 255, 255, 0.85);
-  backdrop-filter: blur(8px);
+  inset: 0;
+  background: rgba(27, 46, 38, 0.34);
+  backdrop-filter: blur(6px);
   display: flex;
-  justify-content: center;
   align-items: center;
-  z-index: 9999;
+  justify-content: center;
+  padding: 16px;
+  z-index: 1000;
 }
-.loadingCard {
-  background: white;
-  padding: 40px;
-  border-radius: 24px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08);
-  text-align: center;
-  max-width: 400px;
-  border: 2px solid #e2e8f0;
+
+.modalCard {
+  width: 100%;
+  max-width: 500px;
+  max-height: 85vh;
+  overflow-y: auto;
+  background: #ffffff;
+  border: 1px solid var(--mint-200);
+  border-radius: 26px;
+  padding: 22px 24px;
+  box-shadow: 0 24px 60px rgba(27, 46, 38, 0.18);
+}
+
+.modalHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.modalHead h3 {
+  font-size: 16.5px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.modalHead p {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.closeBtn {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  border: 1px solid var(--border-soft);
+  background: var(--mint-50);
+  color: var(--text-secondary);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.modalStatsGrid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.mStat {
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: #f8fcf9;
+  border: 1px solid var(--border-soft);
+}
+
+.mStat span {
+  display: block;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.mStat strong {
+  font-family: var(--font-display);
+  font-size: 14px;
+  color: var(--text-main);
+}
+
+.detailBody h4 {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-main);
+  margin-bottom: 8px;
+}
+
+.detailList {
+  list-style: none;
   display: flex;
   flex-direction: column;
+  gap: 8px;
+}
+
+.detailRow {
+  display: flex;
   align-items: center;
-}
-.loadingMascot {
-  font-size: 64px;
-  margin-bottom: 16px;
-  animation: runWheel 0.5s infinite alternate;
-}
-@keyframes runWheel {
-  0% {
-    transform: translateY(0) rotate(-5deg);
-  }
-  100% {
-    transform: translateY(-10px) rotate(5deg);
-  }
-}
-.loadingBarContainer {
-  width: 100%;
-  height: 12px;
-  background-color: #f1f5f9;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
   border-radius: 12px;
-  margin-top: 24px;
-  overflow: hidden;
-  position: relative;
+  background: #f9fdfb;
+  border: 1px solid var(--border-soft);
+  font-size: 13px;
 }
-.loadingBar {
-  width: 40%;
-  height: 100%;
-  background-color: #10b981;
-  border-radius: 12px;
-  position: absolute;
-  animation: loadingSlide 1.5s infinite ease-in-out;
+
+.detailMealType {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--mint-100);
+  color: var(--mint-600);
+  margin-right: 8px;
 }
-@keyframes loadingSlide {
-  0% {
-    left: -40%;
-  }
-  100% {
-    left: 100%;
+
+.detailCal {
+  font-family: var(--font-display);
+  font-weight: 700;
+  color: var(--mint-600);
+  white-space: nowrap;
+}
+
+.detailBurn {
+  font-family: var(--font-display);
+  font-weight: 700;
+  color: var(--pastel-rose-text);
+  white-space: nowrap;
+}
+
+.mutedText {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 900px) {
+  .summaryStrip {
+    grid-template-columns: repeat(2, 1fr);
   }
 }

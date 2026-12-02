@@ -1,385 +1,437 @@
 // frontend/src/pages/AddMeal.tsx
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
-import styles from "./AddMeal.module.css";
 import AppLayout from "../components/AppLayout";
+import styles from "./AddMeal.module.css";
 
-interface SideOption {
-  id: number;
-  value: string;
+const API_BASE = "https://my-food-diary-n1tf.onrender.com";
+
+interface QuickPreset {
+  food_name: string;
+  item_type: string;
+  calories: number;
+  protein: number;
+  carbs: number;
+  fats: number;
 }
 
-const AddMeal = () => {
+const DEFAULT_PRESETS: QuickPreset[] = [
+  { food_name: "อกไก่นุ่ม 7-11", item_type: "อาหาร", calories: 110, protein: 23, carbs: 1, fats: 1.5 },
+  { food_name: "ไข่ต้ม 2 ฟอง", item_type: "อาหาร", calories: 140, protein: 12, carbs: 1, fats: 10 },
+  { food_name: "เวย์โปรตีน 1 สกู๊ป", item_type: "เครื่องดื่ม", calories: 130, protein: 27, carbs: 3, fats: 1 },
+  { food_name: "Overnight Oats + เวย์", item_type: "อาหาร", calories: 360, protein: 35, carbs: 38, fats: 7 },
+  { food_name: "อเมริกาโน่ไม่หวาน", item_type: "เครื่องดื่ม", calories: 10, protein: 0, carbs: 2, fats: 0 },
+];
+
+const MEAL_TYPE_OPTIONS = [
+  { value: "เช้า", label: "มื้อเช้า", emoji: "🌅", hint: "00:00 - 11:59" },
+  { value: "เที่ยง", label: "มื้อเที่ยง", emoji: "☀️", hint: "12:00 - 15:59" },
+  { value: "เย็น", label: "มื้อเย็น", emoji: "🌙", hint: "16:00 - 23:59" },
+  { value: "ของว่าง", label: "ของว่าง", emoji: "🍵", hint: "ทานเล่น" },
+];
+
+const ITEM_TYPE_OPTIONS = [
+  { value: "อาหาร", label: "อาหาร", emoji: "🍽️" },
+  { value: "เครื่องดื่ม", label: "เครื่องดื่ม", emoji: "🧋" },
+  { value: "ขนม", label: "ขนม", emoji: "🍪" },
+];
+
+const getTodayDateStr = () => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+};
+
+const getCurrentTimeStr = () => {
+  const now = new Date();
+  const h = String(now.getHours()).padStart(2, "0");
+  const min = String(now.getMinutes()).padStart(2, "0");
+  return `${h}:${min}`;
+};
+
+const detectMealTypeByTime = (timeStr: string): string => {
+  const hour = Number(timeStr.split(":")[0]);
+  if (Number.isNaN(hour)) return "เที่ยง";
+  if (hour >= 12 && hour <= 15) return "เที่ยง";
+  if (hour >= 16 && hour <= 23) return "เย็น";
+  return "เช้า";
+};
+
+export default function AddMeal() {
   const navigate = useNavigate();
+  const initialTime = getCurrentTimeStr();
 
-  // 🌟 State สำหรับ Loading หน้าเว็บตอนโหลดเข้า
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [mealDate, setMealDate] = useState<string>(getTodayDateStr());
+  const [mealTime, setMealTime] = useState<string>(initialTime);
+  const [mealType, setMealType] = useState<string>(detectMealTypeByTime(initialTime));
+  const [itemType, setItemType] = useState<string>("อาหาร");
 
-  const [mealDate, setMealDate] = useState(
-    new Date().toISOString().split("T")[0],
-  );
+  const [foodName, setFoodName] = useState<string>("");
+  const [calories, setCalories] = useState<string>("");
+  const [protein, setProtein] = useState<string>("");
+  const [carbs, setCarbs] = useState<string>("");
+  const [fats, setFats] = useState<string>("");
 
-  // 🌟 1. ดึงเวลาปัจจุบันในรูปแบบ HH:MM
-  const initialTime = new Date().toLocaleTimeString("th-TH", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
+  const [recentPresets, setRecentPresets] = useState<QuickPreset[]>(DEFAULT_PRESETS);
+  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
-  // 🌟 2. ฟังก์ชันช่วยคำนวณมื้ออาหารอัตโนมัติตามช่วงเวลาที่ตูนตั้งเงื่อนไขไว้
-  const getMealCategoryByTime = (timeStr: string): string => {
-    if (!timeStr) return "มื้อเช้า";
-    const hour = parseInt(timeStr.split(":")[0], 10);
-    if (isNaN(hour)) return "มื้อเช้า";
-
-    if (hour >= 12 && hour <= 15) return "มื้อกลางวัน"; // 12:00 - 15:59
-    if (hour >= 16 && hour <= 23) return "มื้อเย็น"; // 16:00 - 23:59
-    return "มื้อเช้า"; // 00:00 - 11:59
-  };
-
-  const [mealTime, setMealTime] = useState(initialTime);
-  const [mainDish, setMainDish] = useState("");
-
-  // 🌟 3. กำหนดค่าเริ่มต้นมื้ออาหารโดยใช้ฟังก์ชันคำนวณจากเวลาปัจจุบัน
-  const [category, setCategory] = useState(getMealCategoryByTime(initialTime));
-  const [itemType, setItemType] = useState("อาหาร");
-  const [calories, setCalories] = useState<number | "">("");
-
-  // State สำหรับ Macros
-  const [protein, setProtein] = useState<number | "">("");
-  const [carbs, setCarbs] = useState<number | "">("");
-  const [fats, setFats] = useState<number | "">("");
-
-  const [sideOptions, setSideOptions] = useState<SideOption[]>([
-    { id: Date.now(), value: "" },
-  ]);
-
-  // จำลองการเช็คเซิร์ฟเวอร์ว่าตื่นหรือยัง
+  // ดึงเมนูที่เคยบันทึกไว้ล่าสุดมาเป็นปุ่ม Quick-Pick (ถ้าไม่มีใช้ DEFAULT_PRESETS)
   useEffect(() => {
-    const wakeupServer = async () => {
+    const fetchRecent = async () => {
+      setIsLoading(true);
       try {
-        await axios.get(
-          "https://my-food-diary-n1tf.onrender.com/api/meals?date=" + mealDate,
-        );
-      } catch (error) {
-        console.error("ตื่นสิเซิร์ฟเวอร์", error);
+        const res = await axios.get(`${API_BASE}/api/meals`);
+        if (Array.isArray(res.data) && res.data.length > 0) {
+          const seen = new Set<string>();
+          const dynamicList: QuickPreset[] = [];
+          for (const row of res.data) {
+            const name = String(row.food_name || row.name || "").trim();
+            if (!name || seen.has(name)) continue;
+            seen.add(name);
+            dynamicList.push({
+              food_name: name,
+              item_type: row.item_type || "อาหาร",
+              calories: Number(row.calories || 0),
+              protein: Number(row.protein || 0),
+              carbs: Number(row.carbs || 0),
+              fats: Number(row.fats || 0),
+            });
+            if (dynamicList.length >= 4) break;
+          }
+          // ผสมเมนูที่เคยกินกับเมนูลีนประจำ
+          const merged = [...dynamicList];
+          for (const preset of DEFAULT_PRESETS) {
+            if (!seen.has(preset.food_name) && merged.length < 6) {
+              merged.push(preset);
+            }
+          }
+          setRecentPresets(merged);
+        }
+      } catch {
+        // ใช้ DEFAULT_PRESETS ต่อไปได้เงียบๆ
       } finally {
         setIsLoading(false);
       }
     };
-    wakeupServer();
-  }, [mealDate]);
+    fetchRecent();
+  }, []);
 
-  const handleAddSide = () =>
-    setSideOptions([...sideOptions, { id: Date.now(), value: "" }]);
-  const handleRemoveSide = (id: number) =>
-    setSideOptions(sideOptions.filter((side) => side.id !== id));
-  const handleSideChange = (id: number, newValue: string) => {
-    setSideOptions(
-      sideOptions.map((side) =>
-        side.id === id ? { ...side, value: newValue } : side,
-      ),
-    );
+  const handleTimeChange = (nextTime: string) => {
+    setMealTime(nextTime);
+    setMealType(detectMealTypeByTime(nextTime));
   };
+
+  const applyPreset = (preset: QuickPreset) => {
+    setFoodName(preset.food_name);
+    setItemType(preset.item_type);
+    setCalories(String(preset.calories));
+    setProtein(String(preset.protein));
+    setCarbs(String(preset.carbs));
+    setFats(String(preset.fats));
+    toast.success(`เติมข้อมูล "${preset.food_name}" ให้แล้ว ✨`);
+  };
+
+  const pNum = Math.max(0, Number(protein || 0));
+  const cNum = Math.max(0, Number(carbs || 0));
+  const fNum = Math.max(0, Number(fats || 0));
+  const estimatedCal = Math.round(pNum * 4 + cNum * 4 + fNum * 9);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const validOptions = sideOptions
-      .map((s) => s.value)
-      .filter((val) => val.trim() !== "");
+    const calNum = Number(calories);
 
-    const addedProtein = Number(protein) || 0;
-    const addedCarbs = Number(carbs) || 0;
-    const addedFats = Number(fats) || 0;
+    if (!foodName.trim()) {
+      toast.error("กรอกชื่อเมนูก่อนนะครับ");
+      return;
+    }
+    if (Number.isNaN(calNum) || calNum < 0) {
+      toast.error("กรุณากรอกแคลอรี่ให้ถูกต้อง");
+      return;
+    }
 
-    const mealPayload = {
-      mainDish,
-      category,
-      itemType,
-      options: validOptions,
-      calories: Number(calories) || 0,
-      protein: addedProtein,
-      carbs: addedCarbs,
-      fats: addedFats,
-      date: mealDate,
-      time: mealTime,
-    };
-
+    setIsSubmitting(true);
     try {
-      const loadingToast = toast.loading("กำลังบันทึกข้อมูล...");
-      await axios.post(
-        "https://my-food-diary-n1tf.onrender.com/api/meals",
-        mealPayload,
-      );
+      const mealPayload = {
+        meal_date: mealDate,
+        date: mealDate,
+        meal_time: mealTime,
+        meal_type: mealType,
+        item_type: itemType,
+        food_name: foodName.trim(),
+        calories: Math.round(calNum),
+        protein: Math.round(pNum),
+        carbs: Math.round(cNum),
+        fats: Math.round(fNum),
+      };
 
-      if (addedProtein > 0 || addedCarbs > 0 || addedFats > 0) {
-        const macroRes = await axios
-          .get(
-            `https://my-food-diary-n1tf.onrender.com/api/macros?date=${mealDate}`,
-          )
-          .catch(() => ({ data: { protein: 0, carbs: 0, fats: 0 } }));
+      await axios.post(`${API_BASE}/api/meals`, mealPayload);
 
-        const newProtein = (macroRes.data.protein || 0) + addedProtein;
-        const newCarbs = (macroRes.data.carbs || 0) + addedCarbs;
-        const newFats = (macroRes.data.fats || 0) + addedFats;
+      // ซิงค์บวกเพิ่มเข้า daily_macros อัตโนมัติเหมือนระบบเดิม
+      if (pNum > 0 || cNum > 0 || fNum > 0) {
+        try {
+          const macroRes = await axios.get(`${API_BASE}/api/macros?date=${mealDate}`);
+          const currentP = Number(macroRes.data?.protein ?? 0);
+          const currentC = Number(macroRes.data?.carbs ?? 0);
+          const currentF = Number(macroRes.data?.fats ?? 0);
 
-        await axios.post("https://my-food-diary-n1tf.onrender.com/api/macros", {
-          date: mealDate,
-          protein: newProtein,
-          carbs: newCarbs,
-          fats: newFats,
-        });
+          await axios.post(`${API_BASE}/api/macros`, {
+            date: mealDate,
+            log_date: mealDate,
+            protein: Math.round(currentP + pNum),
+            carbs: Math.round(currentC + cNum),
+            fats: Math.round(currentF + fNum),
+          });
+        } catch {
+          // ไม่ให้ขวางการบันทึกมื้ออาหารหลัก
+        }
       }
 
-      toast.success("บันทึกมื้ออาหารและสารอาหารเรียบร้อย!", {
-        id: loadingToast,
-      });
+      toast.success(`บันทึก "${foodName.trim()}" เรียบร้อยแล้ว 🌿`);
       navigate("/");
-    } catch (error) {
-      console.error(error);
-      toast.error("บันทึกล้มเหลว ตรวจสอบระบบ Backend");
+    } catch {
+      toast.error("บันทึกมื้ออาหารไม่สำเร็จ ลองกดใหม่อีกครั้งนะ");
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   return (
-    <AppLayout>
-      {isLoading && (
-        <div className="loadingOverlay">
-          <div className="loadingCard">
-            <div className="loadingMascot">🐹💨</div>
-            <h2
-              style={{ fontFamily: "var(--font-heading)", margin: "0 0 8px 0" }}
+    <AppLayout
+      isLoading={isLoading || isSubmitting}
+      loadingText={
+        isSubmitting
+          ? "น้องไวท์มอลกำลังจดมื้อนี้ลงสมุด..."
+          : "กำลังเตรียมเมนูโปรดให้ตูน..."
+      }
+    >
+      <header className={styles.header}>
+        <div>
+          <h1 className={styles.title}>Add New Meal</h1>
+          <p className={styles.subtitle}>
+            จดมื้ออาหารพร้อมสารอาหารครบ 3 หมู่ (ระบบซิงค์หลอด Macros ให้ทันที)
+          </p>
+        </div>
+        <button
+          type="button"
+          className={styles.backBtn}
+          onClick={() => navigate("/")}
+        >
+          ← กลับหน้าหลัก
+        </button>
+      </header>
+
+      {/* Quick Pick Bar */}
+      <section className={styles.quickPickCard}>
+        <div className={styles.quickPickHead}>
+          <span className={styles.quickPickTitle}>⚡ เมนูกินบ่อย / กดเติมไว</span>
+          <span className={styles.quickPickHint}>จิ้มเพื่อกรอกอัตโนมัติ</span>
+        </div>
+        <div className={styles.presetChips}>
+          {recentPresets.map((item) => (
+            <button
+              key={item.food_name}
+              type="button"
+              className={styles.presetChip}
+              onClick={() => applyPreset(item)}
             >
-              กำลังปลุกเซิร์ฟเวอร์...
-            </h2>
-            <p
-              style={{
-                color: "#64748b",
-                margin: 0,
-                fontSize: "14px",
-                lineHeight: "1.6",
-              }}
-            >
-              รอแป๊บนะฮะ ไวท์มอลกำลังเตรียมกระทะให้อยู่!
-              <br />
-              (อาจใช้เวลา 30-50 วินาทีหากเซิร์ฟเวอร์หลับ)
-            </p>
-            <div className="loadingBarContainer">
-              <div className="loadingBar"></div>
+              <span className={styles.chipName}>{item.food_name}</span>
+              <span className={styles.chipCal}>{item.calories} kcal</span>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* Main Form Card */}
+      <form className={styles.formCard} onSubmit={handleSubmit}>
+        {/* Date & Time Row */}
+        <div className={styles.twoCol}>
+          <div className={styles.field}>
+            <label htmlFor="mealDate">วันที่บันทึก</label>
+            <input
+              id="mealDate"
+              type="date"
+              className={styles.input}
+              value={mealDate}
+              onChange={(e) => setMealDate(e.target.value)}
+              required
+            />
+          </div>
+
+          <div className={styles.field}>
+            <label htmlFor="mealTime">
+              เวลาที่ทาน <span className={styles.autoTag}>Auto มื้ออาหาร</span>
+            </label>
+            <input
+              id="mealTime"
+              type="time"
+              className={styles.input}
+              value={mealTime}
+              onChange={(e) => handleTimeChange(e.target.value)}
+              required
+            />
+          </div>
+        </div>
+
+        {/* Meal Time Pill Selector */}
+        <div className={styles.field}>
+          <label>ช่วงมื้ออาหาร (Meal Time)</label>
+          <div className={styles.mealTypeGrid}>
+            {MEAL_TYPE_OPTIONS.map((opt) => {
+              const active = mealType === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setMealType(opt.value)}
+                  className={`${styles.mealPill} ${active ? styles.mealPillActive : ""}`}
+                >
+                  <span className={styles.pillEmoji}>{opt.emoji}</span>
+                  <span className={styles.pillLabel}>{opt.label}</span>
+                  <span className={styles.pillHint}>{opt.hint}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Item Type Segmented Control */}
+        <div className={styles.field}>
+          <label>หมวดหมู่รายการ</label>
+          <div className={styles.itemTypeRow}>
+            {ITEM_TYPE_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setItemType(opt.value)}
+                className={`${styles.segmentBtn} ${itemType === opt.value ? styles.segmentActive : ""
+                  }`}
+              >
+                <span>{opt.emoji}</span> {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Food Name & Calories */}
+        <div className={styles.foodRow}>
+          <div className={styles.fieldGrow}>
+            <label htmlFor="foodName">ชื่อเมนูอาหาร / เครื่องดื่ม</label>
+            <input
+              id="foodName"
+              type="text"
+              className={styles.input}
+              placeholder="เช่น วุ้นเส้นผัดไข่อกไก่, ข้าวกะเพราอกไก่..."
+              value={foodName}
+              onChange={(e) => setFoodName(e.target.value)}
+              required
+            />
+          </div>
+
+          <div className={styles.fieldCal}>
+            <label htmlFor="calories">พลังงาน (kcal)</label>
+            <input
+              id="calories"
+              type="number"
+              min="0"
+              className={`${styles.input} ${styles.calInput}`}
+              placeholder="350"
+              value={calories}
+              onChange={(e) => setCalories(e.target.value)}
+              required
+            />
+          </div>
+        </div>
+
+        {/* Macros 3 Pastel Boxes */}
+        <div className={styles.macrosBox}>
+          <div className={styles.macrosHead}>
+            <div>
+              <strong>สารอาหารหลัก (Macros)</strong>
+              <p className={styles.macrosSub}>กรอกเพื่อบวกเข้าหลอดเป้าหมายรายวันอัตโนมัติ</p>
+            </div>
+            {estimatedCal > 0 && (
+              <button
+                type="button"
+                className={styles.calcBtn}
+                onClick={() => setCalories(String(estimatedCal))}
+                title="คำนวณจาก 4P + 4C + 9F"
+              >
+                ✨ คำนวณได้ ~{estimatedCal} kcal (ใช้ค่านี้)
+              </button>
+            )}
+          </div>
+
+          <div className={styles.macroGrid}>
+            <div className={`${styles.macroCard} ${styles.macroProtein}`}>
+              <label htmlFor="protein">🥩 Protein (g)</label>
+              <input
+                id="protein"
+                type="number"
+                min="0"
+                step="0.5"
+                placeholder="0"
+                value={protein}
+                onChange={(e) => setProtein(e.target.value)}
+              />
+            </div>
+
+            <div className={`${styles.macroCard} ${styles.macroCarbs}`}>
+              <label htmlFor="carbs">🍚 Carbs (g)</label>
+              <input
+                id="carbs"
+                type="number"
+                min="0"
+                step="0.5"
+                placeholder="0"
+                value={carbs}
+                onChange={(e) => setCarbs(e.target.value)}
+              />
+            </div>
+
+            <div className={`${styles.macroCard} ${styles.macroFats}`}>
+              <label htmlFor="fats">🥑 Fats (g)</label>
+              <input
+                id="fats"
+                type="number"
+                min="0"
+                step="0.5"
+                placeholder="0"
+                value={fats}
+                onChange={(e) => setFats(e.target.value)}
+              />
             </div>
           </div>
         </div>
-      )}
 
-      <div className={styles.contentWrapper}>
-        <div className={styles.header}>
-          <h1>Log Your Meal</h1>
-          <p>Take a moment to reflect on your nourishment 🥗</p>
+        {/* Actions */}
+        <div className={styles.footerActions}>
+          <button
+            type="button"
+            className={styles.resetBtn}
+            onClick={() => {
+              setFoodName("");
+              setCalories("");
+              setProtein("");
+              setCarbs("");
+              setFats("");
+            }}
+          >
+            ล้างฟอร์ม
+          </button>
+          <button
+            type="submit"
+            className={styles.submitBtn}
+            disabled={isSubmitting}
+          >
+            {isSubmitting ? "กำลังบันทึก..." : "🌿 บันทึกมื้ออาหาร"}
+          </button>
         </div>
-
-        <div className={styles.formCard}>
-          <form onSubmit={handleSubmit}>
-            {/* Row 1: Date & Time */}
-            <div className={styles.formGrid}>
-              <div>
-                <label className={styles.formLabel}>Date (วันที่)</label>
-                <input
-                  type="date"
-                  value={mealDate}
-                  onChange={(e) => setMealDate(e.target.value)}
-                  className={styles.formInput}
-                  required
-                />
-              </div>
-              <div>
-                <label className={styles.formLabel}>Time (เวลา)</label>
-                <input
-                  type="time"
-                  value={mealTime}
-                  // 🌟 เมื่อเวลามีการเปลี่ยนแปลง ให้ระบบคำนวณสลับมื้อ (Category) ให้เองอัตโนมัติด้วยเลยครับ
-                  onChange={(e) => {
-                    const newTime = e.target.value;
-                    setMealTime(newTime);
-                    setCategory(getMealCategoryByTime(newTime));
-                  }}
-                  className={styles.formInput}
-                  required
-                />
-              </div>
-            </div>
-
-            {/* Row 2: Category & Type */}
-            <div className={styles.formGrid}>
-              <div>
-                <label className={styles.formLabel}>
-                  Meal Time (มื้ออาหาร)
-                </label>
-                <select
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                  className={styles.formSelect}
-                >
-                  <option value="มื้อเช้า">มื้อเช้า</option>
-                  <option value="มื้อกลางวัน">มื้อกลางวัน</option>
-                  <option value="มื้อเย็น">มื้อเย็น</option>
-                  <option value="ระหว่างวัน">ระหว่างวัน</option>
-                </select>
-              </div>
-              <div>
-                <label className={styles.formLabel}>Item Type (ประเภท)</label>
-                <select
-                  value={itemType}
-                  onChange={(e) => setItemType(e.target.value)}
-                  className={styles.formSelect}
-                >
-                  <option value="อาหาร">อาหาร</option>
-                  <option value="เครื่องดื่ม">เครื่องดื่ม</option>
-                  <option value="ขนม">ขนม</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Row 3: Dish Name & Calories */}
-            <div className={styles.dishGrid}>
-              <div>
-                <label className={styles.formLabel}>
-                  Main Dish / Drink Name
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g., ข้าวกะเพราไก่ไข่ดาว"
-                  value={mainDish}
-                  onChange={(e) => setMainDish(e.target.value)}
-                  className={styles.formInput}
-                  required
-                />
-              </div>
-              <div>
-                <label className={styles.formLabel}>Calories (kcal)</label>
-                <input
-                  type="number"
-                  placeholder="e.g., 450"
-                  value={calories}
-                  onChange={(e) =>
-                    setCalories(
-                      e.target.value === "" ? "" : Number(e.target.value),
-                    )
-                  }
-                  className={styles.formInput}
-                />
-              </div>
-            </div>
-
-            {/* Row 4: Macros */}
-            <div className={styles.macroGrid}>
-              <div>
-                <label className={styles.formLabel}>Protein (g)</label>
-                <input
-                  type="number"
-                  placeholder="e.g., 30"
-                  value={protein}
-                  onChange={(e) =>
-                    setProtein(
-                      e.target.value === "" ? "" : Number(e.target.value),
-                    )
-                  }
-                  className={styles.formInput}
-                />
-              </div>
-              <div>
-                <label className={styles.formLabel}>Carbs (g)</label>
-                <input
-                  type="number"
-                  placeholder="e.g., 50"
-                  value={carbs}
-                  onChange={(e) =>
-                    setCarbs(
-                      e.target.value === "" ? "" : Number(e.target.value),
-                    )
-                  }
-                  className={styles.formInput}
-                />
-              </div>
-              <div>
-                <label className={styles.formLabel}>Fats (g)</label>
-                <input
-                  type="number"
-                  placeholder="e.g., 15"
-                  value={fats}
-                  onChange={(e) =>
-                    setFats(e.target.value === "" ? "" : Number(e.target.value))
-                  }
-                  className={styles.formInput}
-                />
-              </div>
-            </div>
-
-            {/* Options & Toppings */}
-            <div className={styles.optionsSection}>
-              <div className={styles.optionsHeader}>
-                <label className={styles.formLabel} style={{ marginBottom: 0 }}>
-                  Side Options / Toppings
-                </label>
-                <button
-                  type="button"
-                  onClick={handleAddSide}
-                  className={styles.addSideBtn}
-                >
-                  <span
-                    className="material-symbols-outlined"
-                    style={{ fontSize: "18px" }}
-                  >
-                    add
-                  </span>{" "}
-                  Add Item
-                </button>
-              </div>
-
-              <div className={styles.optionsList}>
-                {sideOptions.map((option) => (
-                  <div key={option.id} className={styles.optionRow}>
-                    <input
-                      type="text"
-                      placeholder="e.g., ไข่ดาว, หวานน้อย, เพิ่มช็อต"
-                      value={option.value}
-                      onChange={(e) =>
-                        handleSideChange(option.id, e.target.value)
-                      }
-                      className={styles.formInput}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveSide(option.id)}
-                      className={styles.deleteBtn}
-                    >
-                      <span className="material-symbols-outlined">delete</span>
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Submit & Cancel Buttons */}
-            <div className={styles.formFooter}>
-              <button
-                type="button"
-                className={styles.cancelBtn}
-                onClick={() => navigate("/")}
-              >
-                Cancel
-              </button>
-              <button type="submit" className={styles.saveBtn}>
-                <span className="material-symbols-outlined">done</span> Save
-                Meal
-              </button>
-            </div>
-          </form>
-        </div>
-      </div>
+      </form>
     </AppLayout>
   );
-};
-
-export default AddMeal;
+}

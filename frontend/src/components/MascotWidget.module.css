@@ -1,0 +1,108 @@
+/* frontend/src/components/MascotWidget.module.css */
+.card {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 16px 20px;
+    background: linear-gradient(135deg, #ffffff 0%, #f0faf4 100%);
+    border: 1px solid var(--mint-200);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-soft);
+    margin-bottom: 20px;
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.card:hover {
+    box-shadow: var(--shadow-hover);
+}
+
+.avatarBtn {
+    position: relative;
+    width: 60px;
+    height: 60px;
+    flex-shrink: 0;
+    border-radius: 20px;
+    border: 2px solid var(--mint-200);
+    background: linear-gradient(135deg, #e5f8ed 0%, #c6eed9 100%);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.avatarBtn:hover {
+    transform: scale(1.06);
+    box-shadow: var(--shadow-glow);
+}
+
+.bouncing {
+    transform: scale(1.16) rotate(-6deg);
+}
+
+.avatarEmoji {
+    font-size: 32px;
+    user-select: none;
+}
+
+.floatingHeart {
+    position: absolute;
+    top: -6px;
+    right: -2px;
+    font-size: 16px;
+    pointer-events: none;
+    animation: heartFloat 0.9s ease-out forwards;
+}
+
+.content {
+    flex: 1;
+    min-width: 0;
+}
+
+.headerRow {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+
+.name {
+    font-weight: 700;
+    font-size: 15px;
+    color: var(--text-main);
+}
+
+.badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 10px;
+    border-radius: var(--radius-pill);
+}
+
+.mint {
+    background: var(--mint-100);
+    color: var(--mint-600);
+}
+
+.sky {
+    background: var(--pastel-sky-bg);
+    color: var(--pastel-sky-text);
+}
+
+.peach {
+    background: var(--pastel-peach-bg);
+    color: var(--pastel-peach-text);
+}
+
+.petCounter {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-left: auto;
+}
+
+.speech {
+    font-size: 13.5px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+}

@@ -1,0 +1,216 @@
+/* frontend/src/components/WaterWaveCard.module.css */
+.card {
+    position: relative;
+    overflow: hidden;
+    background: linear-gradient(180deg, #ffffff 0%, #f4fbff 100%);
+    border: 1px solid #d7eefc;
+    border-radius: var(--radius-lg);
+    padding: 22px;
+    box-shadow: var(--shadow-soft);
+    min-height: 235px;
+    display: flex;
+    flex-direction: column;
+}
+
+.waveBg {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: linear-gradient(180deg, rgba(125, 211, 252, 0.25) 0%, rgba(76, 200, 146, 0.22) 100%);
+    transition: height 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+    pointer-events: none;
+    z-index: 1;
+}
+
+.waveLayer1,
+.waveLayer2 {
+    position: absolute;
+    top: -26px;
+    left: 0;
+    width: 200%;
+    height: 30px;
+}
+
+.waveLayer1 {
+    animation: waveSlide 6s linear infinite;
+}
+
+.waveLayer2 {
+    top: -22px;
+    animation: waveSlideReverse 9s linear infinite;
+}
+
+@keyframes waveSlide {
+    0% {
+        transform: translateX(0);
+    }
+
+    100% {
+        transform: translateX(-50%);
+    }
+}
+
+@keyframes waveSlideReverse {
+    0% {
+        transform: translateX(-50%);
+    }
+
+    100% {
+        transform: translateX(0);
+    }
+}
+
+.content {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    flex: 1;
+    gap: 16px;
+}
+
+.header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.titleWrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.iconBox {
+    width: 38px;
+    height: 38px;
+    border-radius: 12px;
+    background: var(--pastel-sky-bg);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+}
+
+.title {
+    font-family: var(--font-display);
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--text-main);
+}
+
+.subtitle {
+    font-size: 11.5px;
+    color: var(--text-muted);
+}
+
+.goalBadge {
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 5px 11px;
+    border-radius: var(--radius-pill);
+    background: rgba(255, 255, 255, 0.85);
+    border: 1px solid #d7eefc;
+    color: var(--pastel-sky-text);
+    white-space: nowrap;
+}
+
+.doneBadge {
+    background: var(--mint-100);
+    border-color: var(--mint-200);
+    color: var(--mint-600);
+}
+
+.middle {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.countRow {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+}
+
+.bigCount {
+    font-family: var(--font-display);
+    font-size: 40px;
+    font-weight: 800;
+    line-height: 1;
+    color: var(--text-main);
+}
+
+.glassUnit {
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--text-secondary);
+}
+
+.subMetrics {
+    display: flex;
+    gap: 8px;
+}
+
+.metricChip {
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 11px;
+    border-radius: var(--radius-pill);
+    background: rgba(255, 255, 255, 0.86);
+    border: 1px solid rgba(56, 189, 248, 0.25);
+    color: var(--pastel-sky-text);
+}
+
+.controls {
+    display: flex;
+    gap: 10px;
+}
+
+.minusBtn {
+    width: 52px;
+    padding: 11px 0;
+    border-radius: 14px;
+    border: 1px solid #cfe7f7;
+    background: rgba(255, 255, 255, 0.9);
+    color: var(--text-secondary);
+    font-weight: 700;
+    font-size: 14px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.minusBtn:hover:not(:disabled) {
+    background: #ffffff;
+    color: var(--pastel-rose-text);
+    border-color: #fecdd3;
+}
+
+.minusBtn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.plusBtn {
+    flex: 1;
+    padding: 11px 16px;
+    border: none;
+    border-radius: 14px;
+    background: linear-gradient(135deg, #38bdf8 0%, #2bb67d 100%);
+    color: #ffffff;
+    font-weight: 600;
+    font-size: 14px;
+    cursor: pointer;
+    box-shadow: 0 8px 18px rgba(56, 189, 248, 0.25);
+    transition: all 0.2s ease;
+}
+
+.plusBtn:hover:not(:disabled) {
+    transform: translateY(-2px);
+    box-shadow: 0 12px 22px rgba(43, 182, 125, 0.3);
+}

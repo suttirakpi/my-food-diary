@@ -1,0 +1,166 @@
+/* frontend/src/components/CalorieRing.module.css */
+.card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-lg);
+    padding: 22px;
+    box-shadow: var(--shadow-soft);
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.cardHeader {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.title {
+    font-family: var(--font-display);
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--text-main);
+}
+
+.subtitle {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin-top: 2px;
+}
+
+.badge {
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 12px;
+    border-radius: var(--radius-pill);
+    white-space: nowrap;
+}
+
+.badgeOk {
+    background: var(--mint-100);
+    color: var(--mint-600);
+}
+
+.badgeOver {
+    background: var(--pastel-rose-bg);
+    color: var(--pastel-rose-text);
+}
+
+.ringWrap {
+    position: relative;
+    width: 216px;
+    height: 216px;
+    margin: 2px auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.svg {
+    width: 100%;
+    height: 100%;
+    transform: rotate(-90deg);
+}
+
+.track {
+    fill: none;
+    stroke: var(--mint-50);
+}
+
+.progress {
+    fill: none;
+    stroke-linecap: round;
+    transition: stroke-dashoffset 0.75s cubic-bezier(0.22, 1, 0.36, 1), stroke 0.3s ease;
+    filter: drop-shadow(0 4px 10px rgba(43, 182, 125, 0.22));
+}
+
+.centerText {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 16px;
+}
+
+.netLabel {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--text-muted);
+}
+
+.netValue {
+    font-family: var(--font-display);
+    font-size: 34px;
+    font-weight: 800;
+    line-height: 1.1;
+    color: var(--text-main);
+    margin-top: 2px;
+}
+
+.netUnit {
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin-bottom: 8px;
+}
+
+.remainingPill {
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 11px;
+    border-radius: var(--radius-pill);
+}
+
+.remainingOk {
+    background: var(--pastel-sky-bg);
+    color: var(--pastel-sky-text);
+}
+
+.remainingOver {
+    background: var(--pastel-rose-bg);
+    color: var(--pastel-rose-text);
+}
+
+.statsRow {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+}
+
+.statBox {
+    background: #f8fcf9;
+    border: 1px solid var(--border-soft);
+    border-radius: 14px;
+    padding: 10px 8px;
+    text-align: center;
+}
+
+.statLabel {
+    display: block;
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-bottom: 2px;
+}
+
+.statVal {
+    font-family: var(--font-display);
+    font-size: 15px;
+    font-weight: 700;
+}
+
+.statMint {
+    color: var(--mint-600);
+}
+
+.statRose {
+    color: var(--pastel-rose-text);
+}
+
+.statMuted {
+    color: var(--text-secondary);
+}

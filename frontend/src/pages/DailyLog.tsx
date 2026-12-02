@@ -1,1150 +1,982 @@
-import React, { useState, useEffect, useMemo } from "react";
+// frontend/src/pages/DailyLog.tsx
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
-import styles from "./DailyLog.module.css";
 import AppLayout from "../components/AppLayout";
+import MascotWidget from "../components/MascotWidget";
+import CalorieRing from "../components/CalorieRing";
+import WaterWaveCard from "../components/WaterWaveCard";
+import styles from "./DailyLog.module.css";
 
-interface MealOption {
+const API_BASE = "https://my-food-diary-n1tf.onrender.com";
+
+interface MealItem {
   id: number;
-  option_name: string;
-}
-interface MealEntry {
-  id: number;
-  meal_date: string;
-  meal_time: string;
-  main_dish: string;
-  category: string;
-  item_type: string;
+  meal_date?: string;
+  meal_time?: string;
+  meal_type: string;
+  item_type?: string;
+  food_name?: string;
+  name?: string;
   calories: number;
   protein?: number;
   carbs?: number;
   fats?: number;
-  options: MealOption[];
 }
-interface ExerciseEntry {
+
+interface ExerciseItem {
   id: number;
-  activity_name: string;
-  calories_burned: number;
+  exercise_date?: string;
+  activity_name?: string;
+  name?: string;
+  calories_burned?: number;
+  calories?: number;
 }
 
-type MacroType = "protein" | "carbs" | "fats";
+interface UserSettings {
+  cal_goal: number;
+  protein_goal: number;
+  carbs_goal: number;
+  fats_goal: number;
+  water_goal: number;
+}
 
-const DailyLog: React.FC = () => {
+interface DailyMacros {
+  protein: number;
+  carbs: number;
+  fats: number;
+}
+
+type MacroKey = "protein" | "carbs" | "fats";
+
+const getTodayDateStr = () => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+};
+
+const MEAL_GROUPS = [
+  { key: "เช้า", altKeys: ["Breakfast", "เช้า", "มื้อเช้า"], label: "มื้อเช้า", emoji: "🌅", cardClass: "mealMorning" },
+  { key: "เที่ยง", altKeys: ["Lunch", "เที่ยง", "มื้อเที่ยง"], label: "มื้อเที่ยง", emoji: "☀️", cardClass: "mealLunch" },
+  { key: "เย็น", altKeys: ["Dinner", "เย็น", "มื้อเย็น"], label: "มื้อเย็น", emoji: "🌙", cardClass: "mealDinner" },
+  { key: "ของว่าง", altKeys: ["Snack", "ของว่าง", "เครื่องดื่ม"], label: "ของว่าง & อื่นๆ", emoji: "🍵", cardClass: "mealSnack" },
+] as const;
+
+export default function DailyLog() {
   const navigate = useNavigate();
-  const [meals, setMeals] = useState<MealEntry[]>([]);
+  const [selectedDate, setSelectedDate] = useState<string>(getTodayDateStr());
+  const [loading, setLoading] = useState<boolean>(true);
+
+  const [meals, setMeals] = useState<MealItem[]>([]);
+  const [exercises, setExercises] = useState<ExerciseItem[]>([]);
   const [waterGlasses, setWaterGlasses] = useState<number>(0);
+  const [macros, setMacros] = useState<DailyMacros>({ protein: 0, carbs: 0, fats: 0 });
+  const [settings, setSettings] = useState<UserSettings>({
+    cal_goal: 1400,
+    protein_goal: 140,
+    carbs_goal: 150,
+    fats_goal: 50,
+    water_goal: 6,
+  });
 
-  const [proteinGrams, setProteinGrams] = useState<number>(0);
-  const [carbsGrams, setCarbsGrams] = useState<number>(0);
-  const [fatsGrams, setFatsGrams] = useState<number>(0);
+  // Exercise Quick Drawer
+  const [showExerciseForm, setShowExerciseForm] = useState<boolean>(false);
+  const [newExName, setNewExName] = useState<string>("");
+  const [newExCal, setNewExCal] = useState<string>("");
 
-  const [selectedDate, setSelectedDate] = useState<string>(
-    new Date().toISOString().split("T")[0],
-  );
-  const [editingMeal, setEditingMeal] = useState<MealEntry | null>(null);
-  const [exercises, setExercises] = useState<ExerciseEntry[]>([]);
+  // Modal 1: Edit Meal
+  const [editingMeal, setEditingMeal] = useState<MealItem | null>(null);
+  const [editMealForm, setEditMealForm] = useState({
+    food_name: "",
+    meal_type: "เที่ยง",
+    item_type: "อาหาร",
+    calories: "",
+    protein: "",
+    carbs: "",
+    fats: "",
+  });
 
-  const [dailyCalGoal, setDailyCalGoal] = useState<number>(1400);
-  const [proteinGoal, setProteinGoal] = useState<number>(140);
-  const [carbsGoal, setCarbsGoal] = useState<number>(150);
-  const [fatsGoal, setFatsGoal] = useState<number>(50);
-  const [waterGoal, setWaterGoal] = useState<number>(8);
+  // Modal 2: Add / Edit Macro
+  const [macroModal, setMacroModal] = useState<{
+    open: boolean;
+    field: MacroKey;
+    mode: "add" | "edit";
+    value: string;
+  }>({ open: false, field: "protein", mode: "add", value: "" });
 
-  const [showExerciseForm, setShowExerciseForm] = useState(false);
-  const [exName, setExName] = useState("");
-  const [exCal, setExCal] = useState<number | "">("");
-  const [editingExercise, setEditingExercise] = useState<ExerciseEntry | null>(
-    null,
-  );
+  // Modal 3: Edit Exercise
+  const [editingEx, setEditingEx] = useState<ExerciseItem | null>(null);
+  const [editExName, setEditExName] = useState<string>("");
+  const [editExCal, setEditExCal] = useState<string>("");
 
-  const [showMacroModal, setShowMacroModal] = useState<boolean>(false);
-  const [macroModalMode, setMacroModalMode] = useState<"add" | "edit">("add");
-  const [macroActiveType, setMacroActiveType] = useState<MacroType>("protein");
-  const [macroInput, setMacroInput] = useState<string>("");
-
-  const [isPetting, setIsPetting] = useState(false);
-  const handlePetMascot = () => {
-    setIsPetting(true);
-    setTimeout(() => setIsPetting(false), 3000);
-  };
-  const [isLoading, setIsLoading] = useState<boolean>(true);
-
-  const fetchData = async () => {
-    setIsLoading(true);
+  const fetchDayData = useCallback(async (dateStr: string) => {
+    setLoading(true);
     try {
-      const [mealsRes, waterRes, exRes, macrosRes, settingsRes] =
-        await Promise.all([
-          axios.get(
-            `https://my-food-diary-n1tf.onrender.com/api/meals?date=${selectedDate}`,
-          ),
-          axios.get(
-            `https://my-food-diary-n1tf.onrender.com/api/water?date=${selectedDate}`,
-          ),
-          axios.get(
-            `https://my-food-diary-n1tf.onrender.com/api/exercises?date=${selectedDate}`,
-          ),
-          axios
-            .get(
-              `https://my-food-diary-n1tf.onrender.com/api/macros?date=${selectedDate}`,
-            )
-            .catch(() => ({ data: { protein: 0, carbs: 0, fats: 0 } })),
-          axios
-            .get(`https://my-food-diary-n1tf.onrender.com/api/settings`)
-            .catch(() => ({ data: null })),
-        ]);
+      const [mealsRes, exRes, waterRes, macrosRes, settingsRes] = await Promise.all([
+        axios.get(`${API_BASE}/api/meals?date=${dateStr}`).catch(() => ({ data: [] })),
+        axios.get(`${API_BASE}/api/exercises?date=${dateStr}`).catch(() => ({ data: [] })),
+        axios.get(`${API_BASE}/api/water?date=${dateStr}`).catch(() => ({ data: { glasses: 0 } })),
+        axios.get(`${API_BASE}/api/macros?date=${dateStr}`).catch(() => ({ data: { protein: 0, carbs: 0, fats: 0 } })),
+        axios.get(`${API_BASE}/api/settings`).catch(() => ({ data: null })),
+      ]);
 
-      setMeals(mealsRes.data);
-      setWaterGlasses(waterRes.data.glasses);
-      setExercises(exRes.data);
-
-      setProteinGrams(macrosRes.data.protein || 0);
-      setCarbsGrams(macrosRes.data.carbs || 0);
-      setFatsGrams(macrosRes.data.fats || 0);
+      setMeals(Array.isArray(mealsRes.data) ? mealsRes.data : []);
+      setExercises(Array.isArray(exRes.data) ? exRes.data : []);
+      setWaterGlasses(Number(waterRes.data?.glasses ?? waterRes.data?.cups ?? 0));
+      setMacros({
+        protein: Number(macrosRes.data?.protein ?? 0),
+        carbs: Number(macrosRes.data?.carbs ?? 0),
+        fats: Number(macrosRes.data?.fats ?? 0),
+      });
 
       if (settingsRes.data) {
-        setDailyCalGoal(settingsRes.data.cal_goal || 1400);
-        setProteinGoal(settingsRes.data.protein_goal || 140);
-        setCarbsGoal(settingsRes.data.carbs_goal || 150);
-        setFatsGoal(settingsRes.data.fats_goal || 50);
-        setWaterGoal(settingsRes.data.water_goal || 8);
+        setSettings({
+          cal_goal: Number(settingsRes.data.cal_goal || 1400),
+          protein_goal: Number(settingsRes.data.protein_goal || 140),
+          carbs_goal: Number(settingsRes.data.carbs_goal || 150),
+          fats_goal: Number(settingsRes.data.fats_goal || 50),
+          water_goal: Number(settingsRes.data.water_goal || 6),
+        });
       }
-    } catch (error) {
-      console.error("ดึงข้อมูลไม่สำเร็จ:", error);
+    } catch {
+      toast.error("โหลดข้อมูลไม่สำเร็จ ลองรีเฟรชใหม่อีกครั้งนะ");
     } finally {
-      setIsLoading(false);
+      setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchData();
-  }, [selectedDate]);
+    fetchDayData(selectedDate);
+  }, [selectedDate, fetchDayData]);
 
-  const handleUpdateWater = async (newAmount: number) => {
-    if (newAmount < 0) return;
-    setWaterGlasses(newAmount);
+  // Derived Totals
+  const totalCalories = meals.reduce((sum, item) => sum + Number(item.calories || 0), 0);
+  const totalBurned = exercises.reduce(
+    (sum, item) => sum + Number(item.calories_burned ?? item.calories ?? 0),
+    0
+  );
+  const netCalories = Math.max(totalCalories - totalBurned, 0);
+
+  // Sync Daily Macros helper
+  const saveMacrosToServer = async (next: DailyMacros) => {
+    const clean: DailyMacros = {
+      protein: Math.max(0, Math.round(next.protein)),
+      carbs: Math.max(0, Math.round(next.carbs)),
+      fats: Math.max(0, Math.round(next.fats)),
+    };
+    setMacros(clean);
+    await axios.post(`${API_BASE}/api/macros`, {
+      date: selectedDate,
+      log_date: selectedDate,
+      ...clean,
+    });
+  };
+
+  // Water Handler
+  const handleWaterChange = async (delta: number) => {
+    const next = Math.max(0, waterGlasses + delta);
+    setWaterGlasses(next);
     try {
-      await axios.post("https://my-food-diary-n1tf.onrender.com/api/water", {
+      await axios.post(`${API_BASE}/api/water`, {
         date: selectedDate,
-        glasses: newAmount,
+        log_date: selectedDate,
+        glasses: next,
       });
-    } catch (error) {}
-  };
-
-  const handleOpenMacroModal = (type: MacroType, mode: "add" | "edit") => {
-    setMacroActiveType(type);
-    setMacroModalMode(mode);
-    if (mode === "add") {
-      setMacroInput("");
-    } else {
-      if (type === "protein") setMacroInput(proteinGrams.toString());
-      if (type === "carbs") setMacroInput(carbsGrams.toString());
-      if (type === "fats") setMacroInput(fatsGrams.toString());
+      if (next === settings.water_goal && delta > 0) {
+        toast.success("ดื่มน้ำครบเป้าวันนี้แล้ว! สุดยอด 💧✨");
+      }
+    } catch {
+      setWaterGlasses(waterGlasses);
+      toast.error("บันทึกน้ำดื่มไม่สำเร็จ");
     }
-    setShowMacroModal(true);
   };
 
-  const handleConfirmMacro = async () => {
-    const amount = Number(macroInput);
-    if (
-      isNaN(amount) ||
-      amount < 0 ||
-      (macroModalMode === "add" && amount === 0)
-    ) {
-      toast.error("กรุณากรอกตัวเลขให้ถูกต้อง");
+  // Exercise Add / Edit / Delete
+  const handleAddExercise = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cal = Number(newExCal);
+    if (!newExName.trim() || cal <= 0) {
+      toast.error("กรอกชื่อกิจกรรมและแคลอรี่ที่เบิร์นก่อนนะ");
       return;
     }
-
-    let currentVal = 0;
-    if (macroActiveType === "protein") currentVal = proteinGrams;
-    if (macroActiveType === "carbs") currentVal = carbsGrams;
-    if (macroActiveType === "fats") currentVal = fatsGrams;
-
-    const newTotal = macroModalMode === "add" ? currentVal + amount : amount;
-
-    let newProtein = proteinGrams;
-    let newCarbs = carbsGrams;
-    let newFats = fatsGrams;
-
-    if (macroActiveType === "protein") {
-      setProteinGrams(newTotal);
-      newProtein = newTotal;
-    }
-    if (macroActiveType === "carbs") {
-      setCarbsGrams(newTotal);
-      newCarbs = newTotal;
-    }
-    if (macroActiveType === "fats") {
-      setFatsGrams(newTotal);
-      newFats = newTotal;
-    }
-
     try {
-      await axios.post("https://my-food-diary-n1tf.onrender.com/api/macros", {
+      await axios.post(`${API_BASE}/api/exercises`, {
+        exercise_date: selectedDate,
         date: selectedDate,
-        protein: newProtein,
-        carbs: newCarbs,
-        fats: newFats,
+        activity_name: newExName.trim(),
+        calories_burned: cal,
       });
-      toast.success(
-        macroModalMode === "add"
-          ? `เพิ่ม ${macroActiveType} ${amount}g เรียบร้อย!`
-          : `อัปเดต ${macroActiveType} เรียบร้อย!`,
-      );
-      setShowMacroModal(false);
-    } catch (error) {
-      toast.error("บันทึกข้อมูลไม่สำเร็จ");
+      toast.success(`บันทึกเบิร์น ${cal} kcal แล้ว 🔥`);
+      setNewExName("");
+      setNewExCal("");
+      setShowExerciseForm(false);
+      fetchDayData(selectedDate);
+    } catch {
+      toast.error("บันทึกการออกกำลังกายไม่สำเร็จ");
     }
   };
 
-  const handleAddExercise = async () => {
-    if (!exName.trim() || !exCal) return toast.error("กรุณากรอกข้อมูลให้ครบ");
+  const openEditExercise = (ex: ExerciseItem) => {
+    setEditingEx(ex);
+    setEditExName(ex.activity_name || ex.name || "");
+    setEditExCal(String(ex.calories_burned ?? ex.calories ?? 0));
+  };
+
+  const handleSaveExerciseEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingEx) return;
+    const cal = Number(editExCal);
+    if (!editExName.trim() || cal <= 0) {
+      toast.error("กรุณากรอกข้อมูลให้ครบ");
+      return;
+    }
     try {
-      await axios.post(
-        "https://my-food-diary-n1tf.onrender.com/api/exercises",
-        {
-          date: selectedDate,
-          activityName: exName,
-          caloriesBurned: Number(exCal),
-        },
-      );
-      setExName("");
-      setExCal("");
-      setShowExerciseForm(false);
-      fetchData();
-      toast.success("บันทึกสำเร็จ!");
-    } catch (error) {}
+      await axios.put(`${API_BASE}/api/exercises/${editingEx.id}`, {
+        activity_name: editExName.trim(),
+        calories_burned: cal,
+      });
+      toast.success("อัปเดตรายการออกกำลังกายแล้ว ✅");
+      setEditingEx(null);
+      fetchDayData(selectedDate);
+    } catch {
+      toast.error("แก้ไขไม่สำเร็จ");
+    }
   };
 
   const handleDeleteExercise = async (id: number) => {
-    if (!window.confirm("ลบการออกกำลังกายนี้?")) return;
     try {
-      await axios.delete(
-        `https://my-food-diary-n1tf.onrender.com/api/exercises/${id}`,
-      );
-      setExercises((prev) => prev.filter((ex) => ex.id !== id));
-      toast.success("ลบเรียบร้อย");
-    } catch (error) {}
-  };
-
-  const handleSaveEditExercise = async () => {
-    if (!editingExercise) return;
-    try {
-      await axios.put(
-        `https://my-food-diary-n1tf.onrender.com/api/exercises/${editingExercise.id}`,
-        {
-          activityName: editingExercise.activity_name,
-          caloriesBurned: Number(editingExercise.calories_burned),
-        },
-      );
-      setEditingExercise(null);
-      fetchData();
-      toast.success("อัปเดตสำเร็จ!");
-    } catch (error) {}
-  };
-
-  const handleDelete = async (id: number) => {
-    if (!window.confirm("ลบรายการนี้?")) return;
-
-    // 1. หาข้อมูลมื้ออาหารที่จะลบ เพื่อเอาค่าโปรตีน คาร์บ ไขมัน มาเตรียมหักลบ
-    const mealToDelete = meals.find((m) => m.id === id);
-
-    try {
-      // 2. ลบมื้ออาหารออกจากฐานข้อมูล
-      await axios.delete(
-        `https://my-food-diary-n1tf.onrender.com/api/meals/${id}`,
-      );
-
-      // 3. ถ้ามื้ออาหารนั้นมีค่า Macros ให้เอาไปลบออกจากหลอดรายวันด้วย
-      if (
-        mealToDelete &&
-        (mealToDelete.protein || mealToDelete.carbs || mealToDelete.fats)
-      ) {
-        const newProtein = Math.max(
-          0,
-          proteinGrams - (mealToDelete.protein || 0),
-        );
-        const newCarbs = Math.max(0, carbsGrams - (mealToDelete.carbs || 0));
-        const newFats = Math.max(0, fatsGrams - (mealToDelete.fats || 0));
-
-        await axios.post("https://my-food-diary-n1tf.onrender.com/api/macros", {
-          date: selectedDate,
-          protein: newProtein,
-          carbs: newCarbs,
-          fats: newFats,
-        });
-
-        // อัปเดต UI ทันที
-        setProteinGrams(newProtein);
-        setCarbsGrams(newCarbs);
-        setFatsGrams(newFats);
-      }
-
-      setMeals((prev) => prev.filter((meal) => meal.id !== id));
-      toast.success("ลบข้อมูลและอัปเดตสารอาหารเรียบร้อย!");
-    } catch (error) {
-      toast.error("ลบข้อมูลไม่สำเร็จ");
+      await axios.delete(`${API_BASE}/api/exercises/${id}`);
+      toast.success("ลบรายการออกกำลังกายแล้ว");
+      fetchDayData(selectedDate);
+    } catch {
+      toast.error("ลบไม่สำเร็จ");
     }
   };
 
-  const handleOpenEdit = (meal: MealEntry) =>
-    setEditingMeal(JSON.parse(JSON.stringify(meal)));
+  // Meal Edit / Delete (Auto-sync Macros 300%)
+  const openEditMeal = (meal: MealItem) => {
+    setEditingMeal(meal);
+    setEditMealForm({
+      food_name: meal.food_name || meal.name || "",
+      meal_type: meal.meal_type || "เที่ยง",
+      item_type: meal.item_type || "อาหาร",
+      calories: String(meal.calories ?? 0),
+      protein: String(meal.protein ?? 0),
+      carbs: String(meal.carbs ?? 0),
+      fats: String(meal.fats ?? 0),
+    });
+  };
 
-  const handleSaveEdit = async () => {
+  const handleSaveMealEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (!editingMeal) return;
 
-    const originalMeal = meals.find((m) => m.id === editingMeal.id);
-
-    const validOptions = editingMeal.options
-      .map((o) => o.option_name)
-      .filter((val) => val.trim() !== "");
-
-    const payload = {
-      mainDish: editingMeal.main_dish,
-      category: editingMeal.category,
-      itemType: editingMeal.item_type,
-      calories: Number(editingMeal.calories) || 0,
-      protein: Number(editingMeal.protein) || 0,
-      carbs: Number(editingMeal.carbs) || 0,
-      fats: Number(editingMeal.fats) || 0,
-      options: validOptions,
-    };
+    const nextCal = Number(editMealForm.calories || 0);
+    const nextP = Number(editMealForm.protein || 0);
+    const nextC = Number(editMealForm.carbs || 0);
+    const nextF = Number(editMealForm.fats || 0);
 
     try {
-      await axios.put(
-        `https://my-food-diary-n1tf.onrender.com/api/meals/${editingMeal.id}`,
-        payload,
-      );
+      await axios.put(`${API_BASE}/api/meals/${editingMeal.id}`, {
+        food_name: editMealForm.food_name.trim(),
+        meal_type: editMealForm.meal_type,
+        item_type: editMealForm.item_type,
+        calories: nextCal,
+        protein: nextP,
+        carbs: nextC,
+        fats: nextF,
+      });
 
-      if (originalMeal) {
-        const diffProtein = payload.protein - (originalMeal.protein || 0);
-        const diffCarbs = payload.carbs - (originalMeal.carbs || 0);
-        const diffFats = payload.fats - (originalMeal.fats || 0);
+      const deltaP = nextP - Number(editingMeal.protein || 0);
+      const deltaC = nextC - Number(editingMeal.carbs || 0);
+      const deltaF = nextF - Number(editingMeal.fats || 0);
 
-        if (diffProtein !== 0 || diffCarbs !== 0 || diffFats !== 0) {
-          const newProtein = Math.max(0, proteinGrams + diffProtein);
-          const newCarbs = Math.max(0, carbsGrams + diffCarbs);
-          const newFats = Math.max(0, fatsGrams + diffFats);
-
-          await axios.post(
-            "https://my-food-diary-n1tf.onrender.com/api/macros",
-            {
-              date: selectedDate,
-              protein: newProtein,
-              carbs: newCarbs,
-              fats: newFats,
-            },
-          );
-
-          setProteinGrams(newProtein);
-          setCarbsGrams(newCarbs);
-          setFatsGrams(newFats);
-        }
+      if (deltaP !== 0 || deltaC !== 0 || deltaF !== 0) {
+        await saveMacrosToServer({
+          protein: macros.protein + deltaP,
+          carbs: macros.carbs + deltaC,
+          fats: macros.fats + deltaF,
+        });
       }
 
+      toast.success("แก้ไขมื้ออาหารเรียบร้อย ✨");
       setEditingMeal(null);
-      fetchData();
-      toast.success("อัปเดตข้อมูลและสารอาหารสำเร็จ!");
-    } catch (error) {
-      toast.error("อัปเดตข้อมูลล้มเหลว");
+      fetchDayData(selectedDate);
+    } catch {
+      toast.error("แก้ไขมื้ออาหารไม่สำเร็จ");
     }
   };
 
-  const groupedMeals = useMemo(() => {
-    return meals.reduce((acc: Record<string, MealEntry[]>, meal: MealEntry) => {
-      const groupKey = meal.category || "อื่นๆ";
-      if (!acc[groupKey]) acc[groupKey] = [];
-      acc[groupKey].push(meal);
-      return acc;
-    }, {});
-  }, [meals]);
-  const groupsToRender = ["มื้อเช้า", "มื้อกลางวัน", "มื้อเย็น", "ระหว่างวัน"];
+  const handleDeleteMeal = async (meal: MealItem) => {
+    try {
+      await axios.delete(`${API_BASE}/api/meals/${meal.id}`);
+      const mealP = Number(meal.protein || 0);
+      const mealC = Number(meal.carbs || 0);
+      const mealF = Number(meal.fats || 0);
 
-  const getThemeClass = (cat: string) => {
-    if (cat === "มื้อเช้า") return styles.themeBreakfast;
-    if (cat === "มื้อกลางวัน") return styles.themeLunch;
-    if (cat === "มื้อเย็น") return styles.themeDinner;
-    return styles.themeSnack;
-  };
-  const getIconForCat = (cat: string) => {
-    if (cat === "มื้อเช้า") return "restaurant";
-    if (cat === "มื้อกลางวัน") return "lunch_dining";
-    if (cat === "มื้อเย็น") return "ramen_dining";
-    return "icecream";
-  };
+      if (mealP > 0 || mealC > 0 || mealF > 0) {
+        await saveMacrosToServer({
+          protein: macros.protein - mealP,
+          carbs: macros.carbs - mealC,
+          fats: macros.fats - mealF,
+        });
+      }
 
-  const totalCalories = meals.reduce(
-    (sum, meal) => sum + (meal.calories || 0),
-    0,
-  );
-  const totalBurned = exercises.reduce(
-    (sum, ex) => sum + ex.calories_burned,
-    0,
-  );
-  const netCalories = totalCalories - totalBurned;
-
-  const isOverGoal = netCalories > dailyCalGoal;
-  const percentage = Math.min(
-    Math.max((netCalories / dailyCalGoal) * 100, 0),
-    100,
-  );
-  const ringDegree = (percentage / 100) * 360;
-  const ringColor = isOverGoal ? "#ef4444" : "#34d399";
-  const ringStyle = {
-    background: `conic-gradient(${ringColor} ${ringDegree}deg, #f1f5f9 ${ringDegree}deg)`,
+      toast.success("ลบมื้ออาหารและหักยอดสารอาหารแล้ว");
+      fetchDayData(selectedDate);
+    } catch {
+      toast.error("ลบมื้ออาหารไม่สำเร็จ");
+    }
   };
 
-  let mascotMood = "normal";
-  let mascotMessage = "สวัสดีฮะตูน! ไวท์มอลมาช่วยดูแลหุ่นแล้ว (๑˃ᴗ˂)ﻭ 🐹";
-  let mascotEmoji = "🐹";
-  if (isPetting) {
-    mascotMood = "love";
-    mascotMessage = "งื้ออออ~ ฟินจุงเบยยย รักตูนน้าา 💕";
-    mascotEmoji = "🐹💖";
-  } else if (isOverGoal) {
-    mascotMood = "warning";
-    mascotMessage = "แงะ! แคลอรี่ทะลุเป้าหมายแล้วฮะ! 🍔";
-    mascotEmoji = "🐹💦";
-  } else if (waterGlasses >= waterGoal) {
-    mascotMood = "happy";
-    mascotMessage = `ดื่มน้ำครบ ${waterGoal} แก้วตามเป้าแล้ว ตูนเก่งที่สุดเลยฮะ! 💧`;
-    mascotEmoji = "🐹✨";
-  }
+  // Macro Modal Handlers
+  const openMacroModal = (field: MacroKey, mode: "add" | "edit") => {
+    setMacroModal({
+      open: true,
+      field,
+      mode,
+      value: mode === "edit" ? String(macros[field]) : "",
+    });
+  };
 
-  const macroConfigs = [
-    {
-      type: "protein" as MacroType,
-      label: "Protein",
-      current: proteinGrams,
-      goal: proteinGoal,
-      color: "#10b981",
-      bg: "#d1fae5",
-    },
-    {
-      type: "carbs" as MacroType,
-      label: "Carbs",
-      current: carbsGrams,
-      goal: carbsGoal,
-      color: "#3b82f6",
-      bg: "#dbeafe",
-    },
-    {
-      type: "fats" as MacroType,
-      label: "Fats",
-      current: fatsGrams,
-      goal: fatsGoal,
-      color: "#f59e0b",
-      bg: "#fef3c7",
-    },
-  ];
+  const handleConfirmMacro = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const num = Number(macroModal.value);
+    if (Number.isNaN(num) || num < 0) {
+      toast.error("กรุณากรอกตัวเลขที่ถูกต้อง");
+      return;
+    }
+
+    const updatedValue =
+      macroModal.mode === "add" ? macros[macroModal.field] + num : num;
+
+    try {
+      await saveMacrosToServer({
+        ...macros,
+        [macroModal.field]: updatedValue,
+      });
+      toast.success(
+        macroModal.mode === "add"
+          ? `บวกเพิ่ม ${num}g เรียบร้อย 💚`
+          : `อัปเดตยอดเป็น ${num}g แล้ว ✅`
+      );
+      setMacroModal((prev) => ({ ...prev, open: false }));
+    } catch {
+      toast.error("อัปเดตสารอาหารไม่สำเร็จ");
+    }
+  };
+
+  const macroConfigs: Array<{
+    key: MacroKey;
+    label: string;
+    current: number;
+    goal: number;
+    color: string;
+    bg: string;
+  }> = [
+      {
+        key: "protein",
+        label: "Protein",
+        current: macros.protein,
+        goal: settings.protein_goal,
+        color: "#2bb67d",
+        bg: "#e7f8ef",
+      },
+      {
+        key: "carbs",
+        label: "Carbs",
+        current: macros.carbs,
+        goal: settings.carbs_goal,
+        color: "#38bdf8",
+        bg: "#eef7ff",
+      },
+      {
+        key: "fats",
+        label: "Fats",
+        current: macros.fats,
+        goal: settings.fats_goal,
+        color: "#f59e0b",
+        bg: "#fff6e6",
+      },
+    ];
+
+  const getMealsForGroup = (altKeys: readonly string[], isFallbackGroup: boolean) => {
+    const allKnown: readonly string[] = MEAL_GROUPS.slice(0, 3).flatMap((g) => [...g.altKeys]);
+    return meals.filter((m) => {
+      const t = (m.meal_type || "").trim();
+      if (isFallbackGroup) {
+        return altKeys.includes(t) || !allKnown.includes(t);
+      }
+      return altKeys.includes(t);
+    });
+  };
+
+  const macroLabelMap: Record<MacroKey, string> = {
+    protein: "โปรตีน (Protein)",
+    carbs: "คาร์โบไฮเดรต (Carbs)",
+    fats: "ไขมัน (Fats)",
+  };
 
   return (
-    <AppLayout>
-      {isLoading && (
-        <div className="loadingOverlay">
-          <div className="loadingCard">
-            <div className="loadingMascot">🐹💨</div>
-            <h2 style={{ fontFamily: "var(--font-heading)" }}>
-              กำลังดึงข้อมูล...
-            </h2>
-          </div>
+    <AppLayout isLoading={loading} loadingText="น้องไวท์มอลกำลังดึงบันทึกประจำวัน...">
+      {/* Header + Date Switcher */}
+      <header className={styles.headerBar}>
+        <div>
+          <h1 className={styles.pageTitle}>Daily Dashboard</h1>
+          <p className={styles.pageSub}>สรุปพลังงาน สารอาหาร และกิจกรรมวันนี้</p>
         </div>
-      )}
 
-      <div className={styles.topHeader}>
-        <div className={styles.datePickerWrapper}>
-          <span
-            className="material-symbols-outlined"
-            style={{ color: "#64748b" }}
-          >
-            calendar_today
-          </span>
+        <div className={styles.dateGroup}>
           <input
             type="date"
+            className={styles.dateInput}
             value={selectedDate}
             onChange={(e) => setSelectedDate(e.target.value)}
           />
-        </div>
-      </div>
-
-      <div className={styles.statGrid}>
-        <div className={styles.statCard}>
-          <div className={styles.statTitle}>Calories Consumed</div>
-          <div className={styles.statValue}>
-            {totalCalories} <span className={styles.statSub}>kcal</span>
-          </div>
-          <div className={`${styles.statIconWrapper} ${styles.bgBlue}`}>
-            <span className="material-symbols-outlined">restaurant</span>
-          </div>
-        </div>
-        <div className={styles.statCard}>
-          <div className={styles.statTitle}>Water Intake</div>
-          <div className={styles.statValue}>
-            {waterGlasses * 22} <span className={styles.statSub}>oz</span>
-          </div>
-          <div style={{ color: "#64748b", fontSize: "14px", marginTop: "4px" }}>
-            (~{((waterGlasses * 650) / 1000).toFixed(1)} L)
-          </div>
-          <div className={`${styles.statIconWrapper} ${styles.bgBlue}`}>
-            <span className="material-symbols-outlined">water_drop</span>
-          </div>
-        </div>
-        <div className={styles.statCard}>
-          <div className={styles.statTitle}>Calories Burned</div>
-          <div className={styles.statValue}>
-            {totalBurned} <span className={styles.statSub}>kcal</span>
-          </div>
-          <button
-            className={styles.actionBtnSmall}
-            onClick={() => setShowExerciseForm(!showExerciseForm)}
-          >
-            Log Exercise
-          </button>
-          <div className={`${styles.statIconWrapper} ${styles.bgRed}`}>
-            <span className="material-symbols-outlined">
-              local_fire_department
-            </span>
-          </div>
-          {showExerciseForm && (
-            <div className={styles.exercisePanel}>
-              <input
-                type="text"
-                placeholder="Activity name..."
-                value={exName}
-                onChange={(e) => setExName(e.target.value)}
-              />
-              <input
-                type="number"
-                placeholder="Kcal burned..."
-                value={exCal}
-                onChange={(e) =>
-                  setExCal(e.target.value === "" ? "" : Number(e.target.value))
-                }
-              />
-              <button onClick={handleAddExercise}>Add</button>
-            </div>
+          {selectedDate !== getTodayDateStr() && (
+            <button
+              type="button"
+              className={styles.todayBtn}
+              onClick={() => setSelectedDate(getTodayDateStr())}
+            >
+              วันนี้
+            </button>
           )}
         </div>
-      </div>
+      </header>
 
-      <div className={styles.centerCard}>
-        <div className={styles.ringContainer} style={ringStyle}>
-          {/* 🌟 อัปเดตส่วนแสดงผล แคลอรี่ที่กินได้อีก อยู่ตรงนี้ครับ! */}
-          <div className={styles.ringInner}>
-            <div className={styles.ringLabel}>Net Calories:</div>
-            <div
-              className={styles.ringValue}
-              style={{ color: isOverGoal ? "#ef4444" : "#0f172a" }}
-            >
-              {netCalories}
-            </div>
-            <div className={styles.ringGoal}>/ {dailyCalGoal} kcal</div>
+      {/* Interactive Mascot */}
+      <MascotWidget
+        netCalories={netCalories}
+        calGoal={settings.cal_goal}
+        protein={macros.protein}
+        proteinGoal={settings.protein_goal}
+        waterGlasses={waterGlasses}
+        burnedCalories={totalBurned}
+      />
 
-            <div
-              style={{
-                marginTop: "8px",
-                fontSize: "14px",
-                fontWeight: "bold",
-                color: dailyCalGoal - netCalories >= 0 ? "#2563eb" : "#ef4444",
-              }}
-            >
-              {dailyCalGoal - netCalories >= 0
-                ? `กินได้อีก: ${dailyCalGoal - netCalories} kcal`
-                : `กินเกินเป้า: ${Math.abs(dailyCalGoal - netCalories)} kcal`}
-            </div>
+      {/* Top Quick KPI Strip */}
+      <section className={styles.topStatsGrid}>
+        <div className={styles.statCard}>
+          <div className={styles.statTop}>
+            <span className={styles.statIcon}>🥗</span>
+            <span className={styles.statTitle}>แคลอรี่ที่กิน</span>
           </div>
+          <strong className={styles.statBig}>{totalCalories.toLocaleString()}</strong>
+          <span className={styles.statSub}>{meals.length} รายการวันนี้</span>
         </div>
 
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-            gap: "24px",
-            marginBottom: "32px",
-            paddingBottom: "32px",
-            borderBottom: "1px solid #f1f5f9",
-          }}
-        >
-          {macroConfigs.map((macro) => {
-            const isReachedGoal = macro.current >= macro.goal;
+        <div className={styles.statCard}>
+          <div className={styles.statTop}>
+            <span className={styles.statIcon}>🔥</span>
+            <span className={styles.statTitle}>แคลอรี่ที่เบิร์น</span>
+            <button
+              type="button"
+              className={styles.logExToggleBtn}
+              onClick={() => setShowExerciseForm((prev) => !prev)}
+            >
+              {showExerciseForm ? "ปิด" : "+ Log"}
+            </button>
+          </div>
+          <strong className={styles.statBig}>{totalBurned.toLocaleString()}</strong>
+          <span className={styles.statSub}>{exercises.length} กิจกรรม</span>
+        </div>
+
+        <div className={styles.statCard}>
+          <div className={styles.statTop}>
+            <span className={styles.statIcon}>🥩</span>
+            <span className={styles.statTitle}>โปรตีนสะสม</span>
+          </div>
+          <strong className={styles.statBig}>
+            {macros.protein}
+            <small> / {settings.protein_goal}g</small>
+          </strong>
+          <span className={styles.statSub}>
+            {macros.protein >= settings.protein_goal ? "ถึงเป้าแล้ว 🏆" : "อีกนิดเดียว สู้ๆ!"}
+          </span>
+        </div>
+      </section>
+
+      {/* Expandable Inline Exercise Logger */}
+      {showExerciseForm && (
+        <form className={styles.exerciseDrawer} onSubmit={handleAddExercise}>
+          <input
+            type="text"
+            className={styles.exInput}
+            placeholder="ชื่อกิจกรรม เช่น วิ่งโซน 2, บอดี้เวท..."
+            value={newExName}
+            onChange={(e) => setNewExName(e.target.value)}
+          />
+          <input
+            type="number"
+            className={styles.exInputSmall}
+            placeholder="แคลที่เบิร์น (kcal)"
+            value={newExCal}
+            onChange={(e) => setNewExCal(e.target.value)}
+          />
+          <button type="submit" className={styles.exSubmitBtn}>
+            บันทึกเบิร์น 🔥
+          </button>
+        </form>
+      )}
+
+      {/* Main Bento Grid: Ring + Macros | Wavy Water + Quick Add */}
+      <section className={styles.bentoGrid}>
+        <div className={styles.leftCol}>
+          <CalorieRing
+            consumed={totalCalories}
+            burned={totalBurned}
+            goal={settings.cal_goal}
+          />
+        </div>
+
+        <div className={styles.rightCol}>
+          <WaterWaveCard
+            glasses={waterGlasses}
+            goal={settings.water_goal}
+            onChange={handleWaterChange}
+          />
+
+          {/* 3-Color Macros Card */}
+          <div className={styles.macrosCard}>
+            <div className={styles.sectionHeader}>
+              <h3 className={styles.sectionTitle}>Daily Macros</h3>
+              <span className={styles.sectionHint}>เป้าหมายจาก Settings</span>
+            </div>
+
+            <div className={styles.macroList}>
+              {macroConfigs.map((m) => {
+                const pct = m.goal > 0 ? Math.min((m.current / m.goal) * 100, 100) : 0;
+                return (
+                  <div key={m.key} className={styles.macroItem}>
+                    <div className={styles.macroTop}>
+                      <div className={styles.macroNameWrap}>
+                        <span
+                          className={styles.macroDot}
+                          style={{ backgroundColor: m.color }}
+                        />
+                        <span className={styles.macroLabel}>{m.label}</span>
+                        <span className={styles.macroNums}>
+                          <strong>{m.current}g</strong> / {m.goal}g
+                        </span>
+                      </div>
+
+                      <div className={styles.macroActions}>
+                        <button
+                          type="button"
+                          className={styles.miniAddBtn}
+                          onClick={() => openMacroModal(m.key, "add")}
+                        >
+                          +Add
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.miniEditBtn}
+                          onClick={() => openMacroModal(m.key, "edit")}
+                        >
+                          Edit
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className={styles.barTrack} style={{ backgroundColor: m.bg }}>
+                      <div
+                        className={styles.barFill}
+                        style={{ width: `${pct}%`, backgroundColor: m.color }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Direct Add Meal CTA */}
+          <div className={styles.ctaCard}>
+            <div>
+              <strong>พร้อมจดมื้อถัดไปหรือยัง?</strong>
+              <p className={styles.ctaText}>ระบบเลือกช่วงมื้ออาหารให้อัตโนมัติตามเวลา</p>
+            </div>
+            <button
+              type="button"
+              className={styles.addMealBtn}
+              onClick={() => navigate("/add-meal")}
+            >
+              ＋ Add New Meal
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Pastel Meal Cards & Workout Card */}
+      <section className={styles.mealsSection}>
+        <div className={styles.sectionHeader}>
+          <h2 className={styles.sectionHeading}>บันทึกมื้ออาหาร & การออกกำลังกาย</h2>
+        </div>
+
+        <div className={styles.mealsGrid}>
+          {MEAL_GROUPS.map((group, idx) => {
+            const items = getMealsForGroup(group.altKeys, idx === 3);
+            const groupTotal = items.reduce((sum, i) => sum + Number(i.calories || 0), 0);
+
             return (
-              <div key={macro.type}>
-                <div
-                  className={styles.macroHeader}
-                  style={{
-                    marginBottom: "12px",
-                    display: "flex",
-                    justifyContent: "space-between",
-                  }}
-                >
-                  <span
-                    style={{
-                      color: isReachedGoal ? "#10b981" : macro.color,
-                      display: "flex",
-                      gap: "8px",
-                      alignItems: "center",
-                      fontWeight: "bold",
-                    }}
-                  >
-                    {macro.label}
-                    <span
-                      style={{
-                        display: "flex",
-                        gap: "6px",
-                        fontWeight: "normal",
-                      }}
-                    >
-                      <span
-                        style={{
-                          color: macro.color,
-                          cursor: "pointer",
-                          textDecoration: "underline",
-                          fontSize: "12px",
-                        }}
-                        onClick={() => handleOpenMacroModal(macro.type, "add")}
-                      >
-                        +Add
-                      </span>
-                      <span
-                        style={{
-                          color: "#94a3b8",
-                          cursor: "pointer",
-                          textDecoration: "underline",
-                          fontSize: "12px",
-                        }}
-                        onClick={() => handleOpenMacroModal(macro.type, "edit")}
-                      >
-                        Edit
-                      </span>
-                    </span>
-                  </span>
-                  <span style={{ fontWeight: "bold", color: "#334155" }}>
-                    {macro.current}g{" "}
-                    <span style={{ color: "#94a3b8", fontWeight: "normal" }}>
-                      / {macro.goal}g
-                    </span>
+              <div
+                key={group.key}
+                className={`${styles.mealCard} ${styles[group.cardClass]}`}
+              >
+                <div className={styles.mealCardHead}>
+                  <div className={styles.mealTitleGroup}>
+                    <span className={styles.mealEmoji}>{group.emoji}</span>
+                    <h3 className={styles.mealTitle}>{group.label}</h3>
+                  </div>
+                  <span className={styles.mealTotalBadge}>
+                    {groupTotal.toLocaleString()} kcal
                   </span>
                 </div>
-                <div
-                  style={{
-                    height: "10px",
-                    backgroundColor: macro.bg,
-                    borderRadius: "6px",
-                    overflow: "hidden",
-                  }}
-                >
-                  <div
-                    style={{
-                      height: "100%",
-                      backgroundColor: macro.color,
-                      width: `${Math.min((macro.current / macro.goal) * 100, 100)}%`,
-                      transition: "width 0.5s ease-out",
-                      borderRadius: "6px",
-                    }}
-                  ></div>
-                </div>
+
+                {items.length === 0 ? (
+                  <p className={styles.emptyText}>ยังไม่ได้บันทึกมื้อนี้</p>
+                ) : (
+                  <ul className={styles.mealList}>
+                    {items.map((meal) => (
+                      <li key={meal.id} className={styles.mealRow}>
+                        <div className={styles.mealInfo}>
+                          <span className={styles.mealName}>
+                            {meal.food_name || meal.name}
+                          </span>
+                          {(Number(meal.protein || 0) > 0 ||
+                            Number(meal.carbs || 0) > 0 ||
+                            Number(meal.fats || 0) > 0) && (
+                              <div className={styles.mealMacroTags}>
+                                <span className={styles.tagP}>P {meal.protein ?? 0}g</span>
+                                <span className={styles.tagC}>C {meal.carbs ?? 0}g</span>
+                                <span className={styles.tagF}>F {meal.fats ?? 0}g</span>
+                              </div>
+                            )}
+                        </div>
+
+                        <div className={styles.mealRight}>
+                          <span className={styles.mealCal}>
+                            {Number(meal.calories).toLocaleString()}
+                          </span>
+                          <button
+                            type="button"
+                            className={styles.iconBtn}
+                            onClick={() => openEditMeal(meal)}
+                            title="แก้ไขรายการ"
+                          >
+                            ✏️
+                          </button>
+                          <button
+                            type="button"
+                            className={`${styles.iconBtn} ${styles.deleteBtn}`}
+                            onClick={() => handleDeleteMeal(meal)}
+                            title="ลบรายการ"
+                          >
+                            🗑️
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             );
           })}
-        </div>
 
-        <div className={styles.actionsRow}>
-          <div className={styles.quickAddSection}>
-            <div className={styles.quickAddLabel}>Quick Add</div>
-            <button
-              onClick={() => navigate("/add-meal")}
-              style={{
-                width: "100%",
-                height: "48px",
-                backgroundColor: "#0f172a",
-                color: "white",
-                border: "none",
-                borderRadius: "12px",
-                fontFamily: "var(--font-body)",
-                fontWeight: 700,
-                fontSize: "15px",
-                cursor: "pointer",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: "8px",
-              }}
-            >
-              <span className="material-symbols-outlined">add_circle</span> Add
-              New Meal
-            </button>
-          </div>
-          <div className={styles.waterTrackerSection}>
-            <div className={styles.quickAddLabel}>Water Tracker</div>
-            <div className={styles.waterTrackerControls}>
-              <button
-                className={styles.waterControlBtn}
-                onClick={() => handleUpdateWater(waterGlasses - 1)}
-              >
-                -
-              </button>
-              <span
-                className={`material-symbols-outlined ${styles.waterGlassIcon}`}
-              >
-                local_drink
-              </span>
-              <button
-                className={styles.waterControlBtn}
-                onClick={() => handleUpdateWater(waterGlasses + 1)}
-              >
-                +
-              </button>
-              <span
-                style={{
-                  marginLeft: "auto",
-                  fontWeight: 700,
-                  color: "#334155",
-                }}
-              >
-                {waterGlasses} glasses
+          {/* Pastel Rose Workout Card */}
+          <div className={`${styles.mealCard} ${styles.mealWorkout}`}>
+            <div className={styles.mealCardHead}>
+              <div className={styles.mealTitleGroup}>
+                <span className={styles.mealEmoji}>🔥</span>
+                <h3 className={styles.mealTitle}>Workout Burned</h3>
+              </div>
+              <span className={styles.mealTotalBadge}>
+                -{totalBurned.toLocaleString()} kcal
               </span>
             </div>
-          </div>
-        </div>
-      </div>
 
-      <div className={styles.mealCardsGrid}>
-        {exercises.length > 0 && (
-          <div
-            className={styles.mealCardPremium}
-            style={{
-              background: "linear-gradient(135deg, #fef2f2 0%, #ffffff 100%)",
-              border: "1px solid #fecaca",
-            }}
-          >
-            <div className={styles.mealCardHeader}>
-              <div className={styles.mealCardTitleGroup}>
-                <div
-                  className={styles.mealIconBox}
-                  style={{
-                    backgroundColor: "rgba(254, 226, 226, 0.8)",
-                    color: "#ef4444",
-                  }}
-                >
-                  <span className="material-symbols-outlined">
-                    local_fire_department
-                  </span>
-                </div>
-                <h3 className={styles.mealCardTitle}>Workout</h3>
-              </div>
-              <div className={styles.mealCardCal} style={{ color: "#ef4444" }}>
-                {totalBurned} kcal
-              </div>
-            </div>
-            <div className={styles.mealItemList}>
-              {exercises.map((ex) => (
-                <div
-                  key={ex.id}
-                  className={styles.mealItem}
-                  style={{ alignItems: "center", marginBottom: "12px" }}
-                >
-                  <span
-                    style={{
-                      flex: 1,
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {ex.activity_name}
-                  </span>
-                  <span
-                    style={{
-                      fontWeight: 600,
-                      color: "#ef4444",
-                      marginRight: "12px",
-                    }}
-                  >
-                    {ex.calories_burned} kcal
-                  </span>
-                  <div style={{ display: "flex", gap: "6px" }}>
-                    <span
-                      className="material-symbols-outlined"
-                      style={{
-                        fontSize: "18px",
-                        cursor: "pointer",
-                        color: "#94a3b8",
-                      }}
-                      onClick={() => setEditingExercise(ex)}
-                    >
-                      edit
-                    </span>
-                    <span
-                      className="material-symbols-outlined"
-                      style={{
-                        fontSize: "18px",
-                        cursor: "pointer",
-                        color: "#f87171",
-                      }}
-                      onClick={() => handleDeleteExercise(ex.id)}
-                    >
-                      delete
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {groupsToRender.map((cat: string) => {
-          const mealsInCat = groupedMeals[cat];
-          if (!mealsInCat || mealsInCat.length === 0) return null;
-          const catCals = mealsInCat.reduce((s, m) => s + (m.calories || 0), 0);
-          return (
-            <div
-              key={cat}
-              className={`${styles.mealCardPremium} ${getThemeClass(cat)}`}
-            >
-              <div className={styles.mealCardHeader}>
-                <div className={styles.mealCardTitleGroup}>
-                  <div className={styles.mealIconBox}>
-                    <span className="material-symbols-outlined">
-                      {getIconForCat(cat)}
-                    </span>
-                  </div>
-                  <h3 className={styles.mealCardTitle}>{cat}</h3>
-                </div>
-                <div className={styles.mealCardCal}>{catCals} kcal</div>
-              </div>
-              <div className={styles.mealItemList}>
-                {mealsInCat.map((meal) => (
-                  <div
-                    key={meal.id}
-                    className={styles.mealItem}
-                    style={{ alignItems: "center", marginBottom: "12px" }}
-                  >
-                    <span
-                      style={{
-                        flex: 1,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {meal.main_dish}
-                      {meal.options && meal.options.length > 0 && (
-                        <span
-                          style={{
-                            color: "#94a3b8",
-                            fontSize: "12px",
-                            marginLeft: "4px",
-                          }}
-                        >
-                          (+{meal.options.length})
-                        </span>
-                      )}
-                    </span>
-                    <span style={{ fontWeight: 600, marginRight: "12px" }}>
-                      {meal.calories > 0 ? `${meal.calories} kcal` : "-"}
-                    </span>
-                    <div style={{ display: "flex", gap: "6px" }}>
-                      <span
-                        className="material-symbols-outlined"
-                        style={{
-                          fontSize: "18px",
-                          cursor: "pointer",
-                          color: "#94a3b8",
-                        }}
-                        onClick={() => handleOpenEdit(meal)}
-                      >
-                        edit
-                      </span>
-                      <span
-                        className="material-symbols-outlined"
-                        style={{
-                          fontSize: "18px",
-                          cursor: "pointer",
-                          color: "#f87171",
-                        }}
-                        onClick={() => handleDelete(meal.id)}
-                      >
-                        delete
+            {exercises.length === 0 ? (
+              <p className={styles.emptyText}>ยังไม่มีบันทึกการออกกำลังกายวันนี้</p>
+            ) : (
+              <ul className={styles.mealList}>
+                {exercises.map((ex) => (
+                  <li key={ex.id} className={styles.mealRow}>
+                    <div className={styles.mealInfo}>
+                      <span className={styles.mealName}>
+                        {ex.activity_name || ex.name}
                       </span>
                     </div>
-                  </div>
+                    <div className={styles.mealRight}>
+                      <span className={styles.mealCal}>
+                        -{Number(ex.calories_burned ?? ex.calories ?? 0).toLocaleString()}
+                      </span>
+                      <button
+                        type="button"
+                        className={styles.iconBtn}
+                        onClick={() => openEditExercise(ex)}
+                        title="แก้ไขการออกกำลังกาย"
+                      >
+                        ✏️
+                      </button>
+                      <button
+                        type="button"
+                        className={`${styles.iconBtn} ${styles.deleteBtn}`}
+                        onClick={() => handleDeleteExercise(ex.id)}
+                        title="ลบการออกกำลังกาย"
+                      >
+                        🗑️
+                      </button>
+                    </div>
+                  </li>
                 ))}
-              </div>
-            </div>
-          );
-        })}
-        {meals.length === 0 && exercises.length === 0 && (
-          <div
-            style={{
-              gridColumn: "1 / -1",
-              textAlign: "center",
-              padding: "40px",
-              backgroundColor: "white",
-              borderRadius: "24px",
-            }}
-          >
-            <span
-              className="material-symbols-outlined"
-              style={{ fontSize: "48px", color: "#cbd5e1" }}
-            >
-              restaurant
-            </span>
-            <p style={{ color: "#64748b", fontWeight: 500 }}>
-              No meals or workouts logged today.
-            </p>
+              </ul>
+            )}
           </div>
-        )}
-      </div>
+        </div>
+      </section>
 
-      {/* 🌟 Modal แก้ไขมื้ออาหาร (อัปเกรดให้แก้ได้ทุกอย่าง) */}
+      {/* ===== MODAL 1: Edit Meal ===== */}
       {editingMeal && (
-        <div className={styles.modalOverlay}>
-          <div className={styles.modalContent}>
-            <h2 className={styles.modalTitle}>แก้ไขมื้ออาหาร</h2>
-
-            <div className={styles.modalInputGroup}>
-              <label>ชื่อเมนู</label>
-              <input
-                type="text"
-                value={editingMeal.main_dish}
-                onChange={(e) =>
-                  setEditingMeal({ ...editingMeal, main_dish: e.target.value })
-                }
-              />
-            </div>
-
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "1fr 1fr",
-                gap: "16px",
-              }}
-            >
-              <div className={styles.modalInputGroup}>
-                <label>มื้ออาหาร</label>
-                <select
-                  value={editingMeal.category}
-                  onChange={(e) =>
-                    setEditingMeal({ ...editingMeal, category: e.target.value })
-                  }
-                >
-                  <option value="มื้อเช้า">มื้อเช้า</option>
-                  <option value="มื้อกลางวัน">มื้อกลางวัน</option>
-                  <option value="มื้อเย็น">มื้อเย็น</option>
-                  <option value="ระหว่างวัน">ระหว่างวัน</option>
-                </select>
-              </div>
-
-              <div className={styles.modalInputGroup}>
-                <label>ประเภท</label>
-                <select
-                  value={editingMeal.item_type}
-                  onChange={(e) =>
-                    setEditingMeal({
-                      ...editingMeal,
-                      item_type: e.target.value,
-                    })
-                  }
-                >
-                  <option value="อาหาร">อาหาร</option>
-                  <option value="เครื่องดื่ม">เครื่องดื่ม</option>
-                  <option value="ขนม">ขนม</option>
-                </select>
-              </div>
-            </div>
-
-            <div className={styles.modalInputGroup}>
-              <label>แคลอรี่ (kcal)</label>
-              <input
-                type="number"
-                value={editingMeal.calories}
-                onChange={(e) =>
-                  setEditingMeal({
-                    ...editingMeal,
-                    calories: Number(e.target.value) || 0,
-                  })
-                }
-              />
-            </div>
-
-            <div className={styles.modalInputGroup}>
-              <label
-                style={{
-                  display: "block",
-                  marginBottom: "8px",
-                  fontWeight: 600,
-                  fontSize: "14px",
-                }}
-              >
-                สารอาหาร (Protein / Carbs / Fats)
-              </label>
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "1fr 1fr 1fr",
-                  gap: "8px",
-                }}
-              >
-                <input
-                  type="number"
-                  placeholder="Pro (g)"
-                  value={editingMeal.protein || ""}
-                  onChange={(e) =>
-                    setEditingMeal({
-                      ...editingMeal,
-                      protein: Number(e.target.value) || 0,
-                    })
-                  }
-                />
-                <input
-                  type="number"
-                  placeholder="Carb (g)"
-                  value={editingMeal.carbs || ""}
-                  onChange={(e) =>
-                    setEditingMeal({
-                      ...editingMeal,
-                      carbs: Number(e.target.value) || 0,
-                    })
-                  }
-                />
-                <input
-                  type="number"
-                  placeholder="Fat (g)"
-                  value={editingMeal.fats || ""}
-                  onChange={(e) =>
-                    setEditingMeal({
-                      ...editingMeal,
-                      fats: Number(e.target.value) || 0,
-                    })
-                  }
-                />
-              </div>
-            </div>
-
-            <div className={styles.modalActions}>
+        <div className={styles.modalBackdrop} onClick={() => setEditingMeal(null)}>
+          <div className={styles.modalBox} onClick={(e) => e.stopPropagation()}>
+            <div className={styles.modalHeader}>
+              <h3 className={styles.modalTitle}>✏️ แก้ไขมื้ออาหาร</h3>
               <button
-                className={styles.btnCancel}
+                type="button"
+                className={styles.closeBtn}
                 onClick={() => setEditingMeal(null)}
               >
-                ยกเลิก
-              </button>
-              <button className={styles.btnSave} onClick={handleSaveEdit}>
-                บันทึกข้อมูล
+                ✕
               </button>
             </div>
+
+            <form className={styles.formGrid} onSubmit={handleSaveMealEdit}>
+              <div className={styles.formGroup}>
+                <label>ชื่ออาหาร</label>
+                <input
+                  className={styles.input}
+                  value={editMealForm.food_name}
+                  onChange={(e) =>
+                    setEditMealForm({ ...editMealForm, food_name: e.target.value })
+                  }
+                  required
+                />
+              </div>
+
+              <div className={styles.twoCol}>
+                <div className={styles.formGroup}>
+                  <label>ช่วงมื้อ</label>
+                  <select
+                    className={styles.select}
+                    value={editMealForm.meal_type}
+                    onChange={(e) =>
+                      setEditMealForm({ ...editMealForm, meal_type: e.target.value })
+                    }
+                  >
+                    <option value="เช้า">เช้า</option>
+                    <option value="เที่ยง">เที่ยง</option>
+                    <option value="เย็น">เย็น</option>
+                    <option value="ของว่าง">ของว่าง</option>
+                  </select>
+                </div>
+
+                <div className={styles.formGroup}>
+                  <label>ประเภท</label>
+                  <select
+                    className={styles.select}
+                    value={editMealForm.item_type}
+                    onChange={(e) =>
+                      setEditMealForm({ ...editMealForm, item_type: e.target.value })
+                    }
+                  >
+                    <option value="อาหาร">อาหาร</option>
+                    <option value="เครื่องดื่ม">เครื่องดื่ม</option>
+                    <option value="ขนม">ขนม</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className={styles.formGroup}>
+                <label>แคลอรี่ (kcal)</label>
+                <input
+                  type="number"
+                  className={styles.input}
+                  value={editMealForm.calories}
+                  onChange={(e) =>
+                    setEditMealForm({ ...editMealForm, calories: e.target.value })
+                  }
+                  required
+                />
+              </div>
+
+              <div className={styles.macroInputRow}>
+                <div className={styles.formGroup}>
+                  <label>Protein (g)</label>
+                  <input
+                    type="number"
+                    className={styles.input}
+                    value={editMealForm.protein}
+                    onChange={(e) =>
+                      setEditMealForm({ ...editMealForm, protein: e.target.value })
+                    }
+                  />
+                </div>
+                <div className={styles.formGroup}>
+                  <label>Carbs (g)</label>
+                  <input
+                    type="number"
+                    className={styles.input}
+                    value={editMealForm.carbs}
+                    onChange={(e) =>
+                      setEditMealForm({ ...editMealForm, carbs: e.target.value })
+                    }
+                  />
+                </div>
+                <div className={styles.formGroup}>
+                  <label>Fats (g)</label>
+                  <input
+                    type="number"
+                    className={styles.input}
+                    value={editMealForm.fats}
+                    onChange={(e) =>
+                      setEditMealForm({ ...editMealForm, fats: e.target.value })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className={styles.modalActions}>
+                <button
+                  type="button"
+                  className={styles.cancelBtn}
+                  onClick={() => setEditingMeal(null)}
+                >
+                  ยกเลิก
+                </button>
+                <button type="submit" className={styles.saveBtn}>
+                  บันทึกการแก้ไข
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
 
-      {/* Modal แก้ไขการออกกำลังกาย */}
-      {editingExercise && (
-        <div className={styles.modalOverlay}>
-          <div className={styles.modalContent}>
-            <h2 className={styles.modalTitle}>แก้ไขการออกกำลังกาย</h2>
-            <div className={styles.modalInputGroup}>
-              <label>ชื่อกิจกรรม</label>
-              <input
-                type="text"
-                value={editingExercise.activity_name}
-                onChange={(e) =>
-                  setEditingExercise({
-                    ...editingExercise,
-                    activity_name: e.target.value,
-                  })
-                }
-              />
-            </div>
-            <div className={styles.modalInputGroup}>
-              <label>แคลอรี่ที่เผาผลาญ (kcal)</label>
-              <input
-                type="number"
-                value={editingExercise.calories_burned}
-                onChange={(e) =>
-                  setEditingExercise({
-                    ...editingExercise,
-                    calories_burned: Number(e.target.value) || 0,
-                  })
-                }
-              />
-            </div>
-            <div className={styles.modalActions}>
-              <button
-                className={styles.btnCancel}
-                onClick={() => setEditingExercise(null)}
-              >
-                ยกเลิก
-              </button>
-              <button
-                className={styles.btnSave}
-                onClick={handleSaveEditExercise}
-              >
-                บันทึกข้อมูล
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {showMacroModal && (
-        <div className={styles.modalOverlay}>
-          <div className={styles.modalContent} style={{ maxWidth: "400px" }}>
-            <h2
-              className={styles.modalTitle}
-              style={{ fontSize: "20px", textTransform: "capitalize" }}
-            >
-              {macroModalMode === "add"
-                ? `เพิ่ม ${macroActiveType}`
-                : `แก้ไขปริมาณ ${macroActiveType}`}
-            </h2>
-            <div className={styles.modalInputGroup}>
-              <label>
-                {macroModalMode === "add"
-                  ? `ใส่จำนวน ${macroActiveType} (กรัม) ที่กินเพิ่ม:`
-                  : `จำนวน ${macroActiveType} ทั้งหมดวันนี้ (กรัม):`}
-              </label>
-              <input
-                type="number"
-                value={macroInput}
-                onChange={(e) => setMacroInput(e.target.value)}
-                autoFocus
-              />
-            </div>
-            <div className={styles.modalActions}>
-              <button
-                className={styles.btnCancel}
-                onClick={() => setShowMacroModal(false)}
-              >
-                ยกเลิก
-              </button>
-              <button className={styles.btnSave} onClick={handleConfirmMacro}>
-                {macroModalMode === "add" ? "เพิ่ม" : "บันทึก"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <div className={styles.mascotContainer}>
+      {/* ===== MODAL 2: Add / Edit Macro ===== */}
+      {macroModal.open && (
         <div
-          className={styles.mascotBubble}
-          style={{
-            borderColor: mascotMood === "warning" ? "#ef5350" : "#81c784",
-          }}
+          className={styles.modalBackdrop}
+          onClick={() => setMacroModal((prev) => ({ ...prev, open: false }))}
         >
-          {mascotMessage}
+          <div className={styles.modalBox} onClick={(e) => e.stopPropagation()}>
+            <div className={styles.modalHeader}>
+              <h3 className={styles.modalTitle}>
+                {macroModal.mode === "add" ? "＋ เพิ่ม" : "✏️ แก้ไขยอดรวม"}{" "}
+                {macroLabelMap[macroModal.field]}
+              </h3>
+              <button
+                type="button"
+                className={styles.closeBtn}
+                onClick={() => setMacroModal((prev) => ({ ...prev, open: false }))}
+              >
+                ✕
+              </button>
+            </div>
+
+            <form className={styles.formGrid} onSubmit={handleConfirmMacro}>
+              <div className={styles.formGroup}>
+                <label>
+                  {macroModal.mode === "add"
+                    ? `ปริมาณที่ต้องการบวกเพิ่ม (ปัจจุบัน ${macros[macroModal.field]}g)`
+                    : "กรอกยอดรวมใหม่ของวันนี้ (กรัม)"}
+                </label>
+                <input
+                  type="number"
+                  className={styles.input}
+                  placeholder="เช่น 25"
+                  value={macroModal.value}
+                  onChange={(e) =>
+                    setMacroModal((prev) => ({ ...prev, value: e.target.value }))
+                  }
+                  autoFocus
+                  required
+                />
+              </div>
+
+              <div className={styles.modalActions}>
+                <button
+                  type="button"
+                  className={styles.cancelBtn}
+                  onClick={() => setMacroModal((prev) => ({ ...prev, open: false }))}
+                >
+                  ยกเลิก
+                </button>
+                <button type="submit" className={styles.saveBtn}>
+                  {macroModal.mode === "add" ? "บวกเพิ่มเลย" : "บันทึกยอดใหม่"}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
-        <div
-          className={`${styles.mascotAvatar} ${isPetting ? styles.petting : ""}`}
-          onClick={handlePetMascot}
-          style={{
-            borderColor: mascotMood === "warning" ? "#ef5350" : "#4caf50",
-          }}
-        >
-          {mascotEmoji}
+      )}
+
+      {/* ===== MODAL 3: Edit Exercise ===== */}
+      {editingEx && (
+        <div className={styles.modalBackdrop} onClick={() => setEditingEx(null)}>
+          <div className={styles.modalBox} onClick={(e) => e.stopPropagation()}>
+            <div className={styles.modalHeader}>
+              <h3 className={styles.modalTitle}>🔥 แก้ไขการออกกำลังกาย</h3>
+              <button
+                type="button"
+                className={styles.closeBtn}
+                onClick={() => setEditingEx(null)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <form className={styles.formGrid} onSubmit={handleSaveExerciseEdit}>
+              <div className={styles.formGroup}>
+                <label>ชื่อกิจกรรม</label>
+                <input
+                  className={styles.input}
+                  value={editExName}
+                  onChange={(e) => setEditExName(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className={styles.formGroup}>
+                <label>แคลอรี่ที่เบิร์น (kcal)</label>
+                <input
+                  type="number"
+                  className={styles.input}
+                  value={editExCal}
+                  onChange={(e) => setEditExCal(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className={styles.modalActions}>
+                <button
+                  type="button"
+                  className={styles.cancelBtn}
+                  onClick={() => setEditingEx(null)}
+                >
+                  ยกเลิก
+                </button>
+                <button type="submit" className={styles.saveBtn}>
+                  บันทึกการแก้ไข
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
-      </div>
+      )}
     </AppLayout>
   );
-};
-
-export default DailyLog;
+}
