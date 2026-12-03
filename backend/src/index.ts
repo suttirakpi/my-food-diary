@@ -175,6 +175,11 @@ app.get("/", (_req: Request, res: Response) => {
   res.json({ status: "ok", service: "My-Food Diary API" });
 });
 
+// เส้นปลุก Server ให้ตื่นตลอดเวลา (ไม่แตะ DB และไม่ติด Auth)
+app.get("/api/ping", (_req: Request, res: Response) => {
+  res.status(200).json({ ok: true, time: Date.now() });
+});
+
 app.get("/api/health", async (_req: Request, res: Response) => {
   try {
     await db.query("SELECT 1");
