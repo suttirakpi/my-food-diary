@@ -1,598 +1,936 @@
-import express from "express";
-import type { Request, Response } from "express";
-import cors from "cors";
-import mysql from "mysql2/promise";
+// backend/index.ts
+import crypto from "crypto";
 import dotenv from "dotenv";
+import express, { Request, Response, NextFunction, ErrorRequestHandler } from "express";
+import cors from "cors";
+import helmet from "helmet";
+import rateLimit from "express-rate-limit";
+import mysql, { RowDataPacket, ResultSetHeader } from "mysql2/promise";
 
 dotenv.config();
 
 const app = express();
-const port = process.env.PORT || 3000;
+const PORT = Number(process.env.PORT || 5000);
 
-app.use(cors());
-app.use(express.json());
+// =========================================================
+// 1. DATABASE CONNECTION POOL (TiDB Cloud / MySQL)
+// =========================================================
+const createDbPool = (): mysql.Pool => {
+  const sslConfig =
+    process.env.DB_SSL === "false"
+      ? undefined
+      : { minVersion: "TLSv1.2" as const, rejectUnauthorized: true };
 
-// ----------------------------------------------------
-// ตั้งค่าการเชื่อมต่อ Database
-// ----------------------------------------------------
-const pool = mysql.createPool({
-  host: process.env.DB_HOST,
-  user: process.env.DB_USER,
-  password: process.env.DB_PASSWORD,
-  database: process.env.DB_NAME,
-  port: 4000,
-  ssl: {
-    minVersion: "TLSv1.2",
-    rejectUnauthorized: false,
-  },
+  if (process.env.DATABASE_URL) {
+    const parsed = new URL(process.env.DATABASE_URL);
+    return mysql.createPool({
+      host: parsed.hostname,
+      port: Number(parsed.port || 4000),
+      user: decodeURIComponent(parsed.username),
+      password: decodeURIComponent(parsed.password),
+      database: parsed.pathname.replace(/^\//, "") || "test",
+      ssl: sslConfig,
+      waitForConnections: true,
+      connectionLimit: 10,
+      queueLimit: 0,
+      enableKeepAlive: true,
+    });
+  }
+
+  const host = process.env.DB_HOST || "127.0.0.1";
+  const isLocal = host === "localhost" || host === "127.0.0.1";
+
+  return mysql.createPool({
+    host,
+    port: Number(process.env.DB_PORT || 4000),
+    user: process.env.DB_USER || "root",
+    password: process.env.DB_PASSWORD || "",
+    database: process.env.DB_NAME || "test",
+    ssl: isLocal ? undefined : sslConfig,
+    waitForConnections: true,
+    connectionLimit: 10,
+    queueLimit: 0,
+    enableKeepAlive: true,
+  });
+};
+
+const db = createDbPool();
+
+// =========================================================
+// 2. SECURITY MIDDLEWARE (Helmet, CORS, Rate Limit, API Key)
+// =========================================================
+app.set("trust proxy", 1);
+app.disable("x-powered-by");
+app.use(helmet());
+
+const ALLOWED_ORIGINS = [
+  ...(process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(",") : []),
+  "http://localhost:5173",
+  "http://localhost:4173",
+]
+  .map((url) => url.trim().replace(/\/$/, ""))
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      // ถ้ายังไม่ตั้ง FRONTEND_URL บน Render จะอนุญาตไว้ก่อนเพื่อไม่ให้เว็บเดิมพัง
+      if (
+        !origin ||
+        !process.env.FRONTEND_URL ||
+        ALLOWED_ORIGINS.includes(origin.replace(/\/$/, ""))
+      ) {
+        return callback(null, true);
+      }
+      return callback(new Error("Not allowed by CORS"));
+    },
+    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "x-api-key"],
+  })
+);
+
+app.use(express.json({ limit: "100kb" }));
+
+const apiLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 นาที
+  max: 120, // สูงสุด 120 คำขอ/นาที/IP
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "ยิงคำขอถี่เกินไป กรุณารอสักครู่แล้วลองใหม่" },
+});
+app.use("/api/", apiLimiter);
+
+const requireApiKey = (req: Request, res: Response, next: NextFunction): void => {
+  if (req.method === "OPTIONS") {
+    next();
+    return;
+  }
+
+  const expectedKey = process.env.API_SECRET_KEY;
+  if (!expectedKey) {
+    // เปิดใช้งานอัตโนมัติทันทีเมื่อตั้ง API_SECRET_KEY บน Render
+    next();
+    return;
+  }
+
+  const providedKey = String(req.headers["x-api-key"] || "");
+  const a = Buffer.from(providedKey);
+  const b = Buffer.from(expectedKey);
+
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+  next();
+};
+app.use("/api/", requireApiKey);
+
+// =========================================================
+// 3. VALIDATION & SAFE ERROR HELPERS
+// =========================================================
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_REGEX = /^\d{2}:\d{2}(:\d{2})?$/;
+
+const isValidDate = (val: unknown): val is string =>
+  typeof val === "string" && DATE_REGEX.test(val.trim());
+
+const toSafeTime = (val: unknown): string => {
+  const s = String(val ?? "").trim();
+  if (TIME_REGEX.test(s)) return s.length === 5 ? `${s}:00` : s;
+  return "12:00:00";
+};
+
+const toSafeText = (val: unknown, maxLen = 150, fallback = ""): string => {
+  const s = String(val ?? "").trim();
+  if (!s) return fallback;
+  return s.slice(0, maxLen);
+};
+
+const toSafeInt = (val: unknown, min = 0, max = 50000): number => {
+  const num = Math.round(Number(val));
+  if (!Number.isFinite(num)) return min;
+  return Math.min(Math.max(num, min), max);
+};
+
+const toSafeFloat = (val: unknown, min = 0, max = 500): number => {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return min;
+  return Math.round(Math.min(Math.max(num, min), max) * 10) / 10;
+};
+
+const toSafeId = (val: unknown): number | null => {
+  const id = Number(val);
+  return Number.isInteger(id) && id > 0 ? id : null;
+};
+
+const sendServerError = (res: Response, context: string, err: unknown): void => {
+  console.error(`[API ERROR] ${context}:`, err);
+  res.status(500).json({ error: "เกิดข้อผิดพลาดภายในเซิร์ฟเวอร์" });
+};
+
+// =========================================================
+// 4. HEALTH CHECK
+// =========================================================
+app.get("/", (_req: Request, res: Response) => {
+  res.json({ status: "ok", service: "My-Food Diary API" });
 });
 
-// ----------------------------------------------------
-// API 1: GET /api/meals
-// ----------------------------------------------------
-app.get("/api/meals", async (req: Request, res: Response) => {
+app.get("/api/health", async (_req: Request, res: Response) => {
   try {
-    const { date } = req.query;
-    let query = "SELECT * FROM meals";
-    let queryParams: any[] = [];
-
-    if (date) {
-      query += " WHERE meal_date = ?";
-      queryParams.push(date);
-    }
-
-    query += " ORDER BY meal_date DESC, meal_time DESC";
-
-    const [meals] = await pool.query(query, queryParams);
-    const [options] = await pool.query("SELECT * FROM meal_options");
-
-    const result = (meals as any[]).map((meal) => ({
-      ...meal,
-      options: (options as any[]).filter((opt) => opt.meal_id === meal.id),
-    }));
-
-    res.json(result);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "เกิดข้อผิดพลาดในการดึงข้อมูล" });
+    await db.query("SELECT 1");
+    res.json({ status: "ok", database: "connected" });
+  } catch (err) {
+    sendServerError(res, "GET /api/health", err);
   }
 });
 
-// ----------------------------------------------------
-// API 2: POST /api/meals
-// ----------------------------------------------------
-app.post("/api/meals", async (req: Request, res: Response) => {
-  const {
-    mainDish,
-    options,
-    category,
-    itemType,
-    calories,
-    protein,
-    carbs,
-    fats,
-    date,
-    time,
-  } = req.body;
-  const today = new Date();
-  const mealDate = date || today.toISOString().split("T")[0];
-  const mealTime = time || today.toTimeString().split(" ")[0];
+// =========================================================
+// 5. MEALS API (ตาราง meals + meal_options)
+//    คอลัมน์จริง: id, meal_date, meal_time, main_dish,
+//    category, item_type, calories, protein, carbs, fats
+// =========================================================
+const MEAL_SELECT_COLUMNS = `
+  id,
+  DATE_FORMAT(meal_date, '%Y-%m-%d') AS meal_date,
+  meal_time,
+  main_dish,
+  main_dish AS food_name,
+  category,
+  category AS meal_type,
+  item_type,
+  calories,
+  COALESCE(protein, 0) AS protein,
+  COALESCE(carbs, 0) AS carbs,
+  COALESCE(fats, 0) AS fats
+`;
 
-  const connection = await pool.getConnection();
+app.get("/api/meals", async (req: Request, res: Response) => {
   try {
-    await connection.beginTransaction();
-    // 🌟 อัปเดตให้เซิร์ฟเวอร์เซฟ protein, carbs, fats ลงตาราง meals ด้วย
-    const [mealResult] = await connection.query(
-      "INSERT INTO meals (meal_date, meal_time, main_dish, category, item_type, calories, protein, carbs, fats) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      [
-        mealDate,
-        mealTime,
-        mainDish,
-        category,
-        itemType,
-        calories || 0,
-        protein || 0,
-        carbs || 0,
-        fats || 0,
-      ],
-    );
-    const mealId = (mealResult as any).insertId;
-
-    if (options && options.length > 0) {
-      const optionValues = options.map((opt: string) => [mealId, opt]);
-      await connection.query(
-        "INSERT INTO meal_options (meal_id, option_name) VALUES ?",
-        [optionValues],
+    const dateParam = req.query.date;
+    if (dateParam !== undefined && dateParam !== "") {
+      if (!isValidDate(dateParam)) {
+        res.status(400).json({ error: "รูปแบบวันที่ไม่ถูกต้อง (ต้องเป็น YYYY-MM-DD)" });
+        return;
+      }
+      const [rows] = await db.query<RowDataPacket[]>(
+        `SELECT ${MEAL_SELECT_COLUMNS}
+         FROM meals
+         WHERE meal_date = ?
+         ORDER BY meal_time ASC, id ASC`,
+        [dateParam]
       );
+      res.json(rows);
+      return;
     }
 
-    await connection.commit();
-    res.status(201).json({ message: "บันทึกมื้ออาหารสำเร็จ!", id: mealId });
-  } catch (error) {
-    await connection.rollback();
-    console.error(error);
-    res.status(500).json({ error: "บันทึกล้มเหลว" });
-  } finally {
-    connection.release();
+    const [rows] = await db.query<RowDataPacket[]>(
+      `SELECT ${MEAL_SELECT_COLUMNS}
+       FROM meals
+       ORDER BY meal_date DESC, meal_time DESC, id DESC
+       LIMIT 1000`
+    );
+    res.json(rows);
+  } catch (err) {
+    sendServerError(res, "GET /api/meals", err);
+  }
+});
+
+app.post("/api/meals", async (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const mealDate = body.meal_date ?? body.mealDate ?? body.date;
+    const mainDish = toSafeText(
+      body.main_dish ?? body.food_name ?? body.foodName ?? body.name,
+      150
+    );
+
+    if (!isValidDate(mealDate)) {
+      res.status(400).json({ error: "กรุณาระบุวันที่ให้ถูกต้อง (YYYY-MM-DD)" });
+      return;
+    }
+    if (!mainDish) {
+      res.status(400).json({ error: "กรุณาระบุชื่อเมนูอาหาร" });
+      return;
+    }
+
+    const mealTime = toSafeTime(body.meal_time ?? body.mealTime ?? body.time);
+    const category = toSafeText(body.category ?? body.meal_type ?? body.mealType, 50, "เที่ยง");
+    const itemType = toSafeText(body.item_type ?? body.itemType, 50, "อาหาร");
+    const calories = toSafeInt(body.calories, 0, 20000);
+    const protein = toSafeInt(body.protein, 0, 1000);
+    const carbs = toSafeInt(body.carbs, 0, 2000);
+    const fats = toSafeInt(body.fats, 0, 1000);
+
+    const [result] = await db.query<ResultSetHeader>(
+      `INSERT INTO meals
+        (meal_date, meal_time, main_dish, category, item_type, calories, protein, carbs, fats)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [mealDate, mealTime, mainDish, category, itemType, calories, protein, carbs, fats]
+    );
+
+    // บันทึก meal_options เพิ่มเติมหากหน้าบ้านส่ง options เป็น Array มาด้วย
+    if (Array.isArray(body.options) && body.options.length > 0 && result.insertId) {
+      const cleanOptions = body.options
+        .map((opt: unknown) => toSafeText(opt, 100))
+        .filter(Boolean)
+        .slice(0, 20);
+
+      for (const optName of cleanOptions) {
+        await db.query(
+          "INSERT INTO meal_options (meal_id, option_name) VALUES (?, ?)",
+          [result.insertId, optName]
+        );
+      }
+    }
+
+    res.status(201).json({
+      id: result.insertId,
+      message: "บันทึกมื้ออาหารเรียบร้อย",
+    });
+  } catch (err) {
+    sendServerError(res, "POST /api/meals", err);
   }
 });
 
 app.put("/api/meals/:id", async (req: Request, res: Response) => {
-  const { id } = req.params;
-  const {
-    mainDish,
-    category,
-    itemType, // รับมาจากหน้าเว็บเป็น camelCase
-    options,
-    calories,
-    protein,
-    carbs,
-    fats,
-  } = req.body;
-  const connection = await pool.getConnection();
-
   try {
-    await connection.beginTransaction();
-    // 🌟 แก้ไข itemType เป็น item_type ให้ตรงกับ Database ของจริงแล้วครับ!
-    await connection.query(
-      "UPDATE meals SET main_dish = ?, category = ?, item_type = ?, calories = ?, protein = ?, carbs = ?, fats = ? WHERE id = ?",
-      [
-        mainDish,
-        category,
-        itemType,
-        calories || 0,
-        protein || 0,
-        carbs || 0,
-        fats || 0,
-        id,
-      ],
-    );
-    await connection.query("DELETE FROM meal_options WHERE meal_id = ?", [id]);
-
-    if (options && options.length > 0) {
-      const optionValues = options.map((opt: string) => [id, opt]);
-      await connection.query(
-        "INSERT INTO meal_options (meal_id, option_name) VALUES ?",
-        [optionValues],
-      );
+    const id = toSafeId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: "ID ไม่ถูกต้อง" });
+      return;
     }
-    await connection.commit();
-    res.json({ message: "แก้ไขข้อมูลสำเร็จ!" });
-  } catch (error) {
-    await connection.rollback();
-    console.error(error);
-    res.status(500).json({ error: "แก้ไขข้อมูลล้มเหลว" });
-  } finally {
-    connection.release();
+
+    const body = req.body || {};
+    const mainDish = toSafeText(
+      body.main_dish ?? body.food_name ?? body.foodName ?? body.name,
+      150
+    );
+    if (!mainDish) {
+      res.status(400).json({ error: "กรุณาระบุชื่อเมนูอาหาร" });
+      return;
+    }
+
+    const category = toSafeText(body.category ?? body.meal_type ?? body.mealType, 50, "เที่ยง");
+    const itemType = toSafeText(body.item_type ?? body.itemType, 50, "อาหาร");
+    const calories = toSafeInt(body.calories, 0, 20000);
+    const protein = toSafeInt(body.protein, 0, 1000);
+    const carbs = toSafeInt(body.carbs, 0, 2000);
+    const fats = toSafeInt(body.fats, 0, 1000);
+
+    await db.query(
+      `UPDATE meals
+       SET main_dish = ?, category = ?, item_type = ?, calories = ?, protein = ?, carbs = ?, fats = ?
+       WHERE id = ?`,
+      [mainDish, category, itemType, calories, protein, carbs, fats, id]
+    );
+
+    res.json({ message: "อัปเดตมื้ออาหารเรียบร้อย" });
+  } catch (err) {
+    sendServerError(res, "PUT /api/meals/:id", err);
   }
 });
 
 app.delete("/api/meals/:id", async (req: Request, res: Response) => {
-  const { id } = req.params;
   try {
-    // ลบ options ก่อนเพื่อไม่ให้ติด foreign key (ถ้าตั้งค่า cascade ไว้ใน DB ก็ไม่ต้องทำขั้นตอนนี้)
-    await pool.query("DELETE FROM meal_options WHERE meal_id = ?", [id]);
-    const [result] = await pool.query("DELETE FROM meals WHERE id = ?", [id]);
-
-    if ((result as any).affectedRows === 0) {
-      return res
-        .status(404)
-        .json({ error: "ไม่พบข้อมูลที่ต้องการลบ (อาจถูกลบไปแล้ว)" });
+    const id = toSafeId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: "ID ไม่ถูกต้อง" });
+      return;
     }
-    res.json({ message: "ลบข้อมูลมื้ออาหารสำเร็จ" });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "ลบข้อมูลไม่สำเร็จ" });
+
+    // ลบ option ลูกก่อน ป้องกัน Foreign Key Error 500
+    await db.query("DELETE FROM meal_options WHERE meal_id = ?", [id]);
+    await db.query("DELETE FROM meals WHERE id = ?", [id]);
+    res.json({ message: "ลบมื้ออาหารเรียบร้อย" });
+  } catch (err) {
+    sendServerError(res, "DELETE /api/meals/:id", err);
   }
 });
 
-app.get("/api/water", async (req: Request, res: Response) => {
-  const { date } = req.query;
+// =========================================================
+// 6. EXERCISES API (ตาราง exercises)
+//    คอลัมน์จริง: id, exercise_date, activity_name, calories_burned
+// =========================================================
+app.get("/api/exercises", async (req: Request, res: Response) => {
   try {
-    const [rows] = await pool.query(
-      "SELECT glasses FROM water_logs WHERE log_date = ?",
-      [date],
+    const dateParam = req.query.date;
+    if (dateParam !== undefined && dateParam !== "") {
+      if (!isValidDate(dateParam)) {
+        res.status(400).json({ error: "รูปแบบวันที่ไม่ถูกต้อง (YYYY-MM-DD)" });
+        return;
+      }
+      const [rows] = await db.query<RowDataPacket[]>(
+        `SELECT id,
+                DATE_FORMAT(exercise_date, '%Y-%m-%d') AS exercise_date,
+                activity_name,
+                calories_burned
+         FROM exercises
+         WHERE exercise_date = ?
+         ORDER BY id ASC`,
+        [dateParam]
+      );
+      res.json(rows);
+      return;
+    }
+
+    const [rows] = await db.query<RowDataPacket[]>(
+      `SELECT id,
+              DATE_FORMAT(exercise_date, '%Y-%m-%d') AS exercise_date,
+              activity_name,
+              calories_burned
+       FROM exercises
+       ORDER BY exercise_date DESC, id DESC
+       LIMIT 500`
     );
-    const glasses = (rows as any[])[0]?.glasses || 0;
-    res.json({ glasses });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "ดึงข้อมูลน้ำดื่มล้มเหลว" });
+    res.json(rows);
+  } catch (err) {
+    sendServerError(res, "GET /api/exercises", err);
+  }
+});
+
+app.post("/api/exercises", async (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const exerciseDate = body.exercise_date ?? body.date;
+    const activityName = toSafeText(body.activity_name ?? body.name, 150);
+    const caloriesBurned = toSafeInt(body.calories_burned ?? body.calories, 0, 10000);
+
+    if (!isValidDate(exerciseDate)) {
+      res.status(400).json({ error: "กรุณาระบุวันที่ให้ถูกต้อง (YYYY-MM-DD)" });
+      return;
+    }
+    if (!activityName || caloriesBurned <= 0) {
+      res.status(400).json({ error: "กรุณาระบุชื่อกิจกรรมและแคลอรี่ที่เบิร์น" });
+      return;
+    }
+
+    const [result] = await db.query<ResultSetHeader>(
+      `INSERT INTO exercises (exercise_date, activity_name, calories_burned)
+       VALUES (?, ?, ?)`,
+      [exerciseDate, activityName, caloriesBurned]
+    );
+
+    res.status(201).json({
+      id: result.insertId,
+      message: "บันทึกการออกกำลังกายเรียบร้อย",
+    });
+  } catch (err) {
+    sendServerError(res, "POST /api/exercises", err);
+  }
+});
+
+app.put("/api/exercises/:id", async (req: Request, res: Response) => {
+  try {
+    const id = toSafeId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: "ID ไม่ถูกต้อง" });
+      return;
+    }
+
+    const body = req.body || {};
+    const activityName = toSafeText(body.activity_name ?? body.name, 150);
+    const caloriesBurned = toSafeInt(body.calories_burned ?? body.calories, 0, 10000);
+
+    if (!activityName || caloriesBurned <= 0) {
+      res.status(400).json({ error: "กรุณาระบุชื่อกิจกรรมและแคลอรี่ที่เบิร์น" });
+      return;
+    }
+
+    await db.query(
+      `UPDATE exercises
+       SET activity_name = ?, calories_burned = ?
+       WHERE id = ?`,
+      [activityName, caloriesBurned, id]
+    );
+
+    res.json({ message: "อัปเดตการออกกำลังกายเรียบร้อย" });
+  } catch (err) {
+    sendServerError(res, "PUT /api/exercises/:id", err);
+  }
+});
+
+app.delete("/api/exercises/:id", async (req: Request, res: Response) => {
+  try {
+    const id = toSafeId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: "ID ไม่ถูกต้อง" });
+      return;
+    }
+
+    await db.query("DELETE FROM exercises WHERE id = ?", [id]);
+    res.json({ message: "ลบการออกกำลังกายเรียบร้อย" });
+  } catch (err) {
+    sendServerError(res, "DELETE /api/exercises/:id", err);
+  }
+});
+
+// =========================================================
+// 7. WATER LOGS API (ตาราง water_logs: log_date, glasses)
+// =========================================================
+app.get("/api/water", async (req: Request, res: Response) => {
+  try {
+    const dateParam = req.query.date;
+    if (!isValidDate(dateParam)) {
+      res.status(400).json({ error: "กรุณาระบุวันที่ให้ถูกต้อง (YYYY-MM-DD)" });
+      return;
+    }
+
+    const [rows] = await db.query<RowDataPacket[]>(
+      "SELECT COALESCE(glasses, 0) AS glasses FROM water_logs WHERE log_date = ?",
+      [dateParam]
+    );
+    res.json({
+      log_date: dateParam,
+      glasses: rows.length > 0 ? Number(rows[0].glasses) : 0,
+    });
+  } catch (err) {
+    sendServerError(res, "GET /api/water", err);
   }
 });
 
 app.post("/api/water", async (req: Request, res: Response) => {
-  const { date, glasses } = req.body;
   try {
-    await pool.query(
-      "INSERT INTO water_logs (log_date, glasses) VALUES (?, ?) ON DUPLICATE KEY UPDATE glasses = ?",
-      [date, glasses, glasses],
+    const body = req.body || {};
+    const logDate = body.log_date ?? body.date;
+    if (!isValidDate(logDate)) {
+      res.status(400).json({ error: "กรุณาระบุวันที่ให้ถูกต้อง (YYYY-MM-DD)" });
+      return;
+    }
+
+    const glasses = toSafeInt(body.glasses ?? body.cups, 0, 50);
+
+    await db.query(
+      `INSERT INTO water_logs (log_date, glasses)
+       VALUES (?, ?)
+       ON DUPLICATE KEY UPDATE glasses = VALUES(glasses)`,
+      [logDate, glasses]
     );
-    res.json({ message: "อัปเดตน้ำดื่มสำเร็จ!" });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "บันทึกน้ำดื่มล้มเหลว" });
+
+    res.json({ log_date: logDate, glasses, message: "บันทึกน้ำดื่มเรียบร้อย" });
+  } catch (err) {
+    sendServerError(res, "POST /api/water", err);
   }
 });
 
-app.get("/api/trends", async (req: Request, res: Response) => {
+// =========================================================
+// 8. DAILY MACROS & LEGACY PROTEIN API
+//    ตาราง daily_macros: log_date, protein, carbs, fats
+//    ตาราง daily_protein: id, log_date, total_grams
+// =========================================================
+app.get("/api/macros", async (req: Request, res: Response) => {
   try {
-    const [itemStats] = await pool.query(
-      "SELECT item_type as name, COUNT(*) as value FROM meals GROUP BY item_type",
+    const dateParam = req.query.date;
+    if (!isValidDate(dateParam)) {
+      res.status(400).json({ error: "กรุณาระบุวันที่ให้ถูกต้อง (YYYY-MM-DD)" });
+      return;
+    }
+
+    const [macroRows] = await db.query<RowDataPacket[]>(
+      `SELECT COALESCE(protein, 0) AS protein,
+              COALESCE(carbs, 0) AS carbs,
+              COALESCE(fats, 0) AS fats
+       FROM daily_macros
+       WHERE log_date = ?`,
+      [dateParam]
     );
 
-    const [waterStats] = await pool.query(
-      "SELECT log_date as date, glasses FROM water_logs ORDER BY log_date DESC LIMIT 7",
+    if (macroRows.length > 0) {
+      res.json({
+        log_date: dateParam,
+        protein: Number(macroRows[0].protein),
+        carbs: Number(macroRows[0].carbs),
+        fats: Number(macroRows[0].fats),
+      });
+      return;
+    }
+
+    // Fallback ไปดึงโปรตีนเก่าจาก daily_protein เผื่อวันเก่าๆ ยังไม่เคยมีใน daily_macros
+    const [legacyRows] = await db.query<RowDataPacket[]>(
+      "SELECT COALESCE(total_grams, 0) AS total_grams FROM daily_protein WHERE log_date = ? LIMIT 1",
+      [dateParam]
     );
-
-    const [calorieTrend] = await pool.query(`
-      SELECT meal_date as date, SUM(calories) as total_cal 
-      FROM meals 
-      GROUP BY meal_date 
-      ORDER BY meal_date DESC 
-      LIMIT 7
-    `);
-
-    const [summaryStats] = await pool.query(`
-      SELECT 
-        SUM(CASE WHEN DATE(meal_date) = CURDATE() THEN calories ELSE 0 END) as cal_today,
-        SUM(CASE WHEN MONTH(meal_date) = MONTH(CURDATE()) AND YEAR(meal_date) = YEAR(CURDATE()) THEN calories ELSE 0 END) as cal_month,
-        SUM(CASE WHEN YEAR(meal_date) = YEAR(CURDATE()) THEN calories ELSE 0 END) as cal_year
-      FROM meals
-    `);
-
-    const [exerciseTrend] = await pool.query(`
-      SELECT 
-        exercise_date as date, 
-        SUM(calories_burned) as total_burned
-      FROM exercises 
-      GROUP BY exercise_date
-      ORDER BY exercise_date DESC
-      LIMIT 7
-    `);
-
-    const formatData = (data: any[], valueKey: string) => {
-      return data
-        .map((item) => {
-          const d = new Date(item.date);
-          return {
-            date: `${d.toLocaleDateString("th-TH", { weekday: "short" })} ${d.getDate()}`,
-            [valueKey]: item[valueKey],
-          };
-        })
-        .reverse();
-    };
 
     res.json({
-      itemStats,
-      waterStats: formatData(waterStats as any[], "glasses"),
-      calorieTrend: formatData(calorieTrend as any[], "total_cal"),
-      exerciseTrend: formatData(exerciseTrend as any[], "total_burned"),
-      summary: (summaryStats as any[])[0],
+      log_date: dateParam,
+      protein: legacyRows.length > 0 ? Number(legacyRows[0].total_grams) : 0,
+      carbs: 0,
+      fats: 0,
     });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "ดึงข้อมูลสถิติล้มเหลว" });
-  }
-});
-
-app.get("/api/search", async (req: Request, res: Response) => {
-  const { q } = req.query;
-  if (!q) return res.json([]);
-
-  try {
-    const [meals] = await pool.query(
-      "SELECT * FROM meals WHERE main_dish LIKE ? OR item_type LIKE ? ORDER BY meal_date DESC LIMIT 50",
-      [`%${q}%`, `%${q}%`],
-    );
-
-    for (let meal of meals as any[]) {
-      const [options] = await pool.query(
-        "SELECT * FROM meal_options WHERE meal_id = ?",
-        [meal.id],
-      );
-      meal.options = options;
-    }
-
-    res.json(meals);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "ค้นหาล้มเหลว" });
-  }
-});
-
-// ==========================================
-// 🏋️‍♂️ API สำหรับจัดการการออกกำลังกาย (Exercises)
-// ==========================================
-
-app.get("/api/exercises", async (req, res) => {
-  const { date } = req.query;
-  try {
-    const [rows] = await pool.query(
-      "SELECT * FROM exercises WHERE exercise_date = ? ORDER BY created_at DESC",
-      [date],
-    );
-    res.json(rows);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "ดึงข้อมูลออกกำลังกายไม่สำเร็จ" });
-  }
-});
-
-app.post("/api/exercises", async (req, res) => {
-  const { date, activityName, caloriesBurned } = req.body;
-  try {
-    const [result] = await pool.query(
-      "INSERT INTO exercises (exercise_date, activity_name, calories_burned) VALUES (?, ?, ?)",
-      [date, activityName, caloriesBurned],
-    );
-    res
-      .status(201)
-      .json({ message: "บันทึกสำเร็จ", id: (result as any).insertId });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "บันทึกข้อมูลไม่สำเร็จ" });
-  }
-});
-
-// 🌟 เพิ่ม API สำหรับการแก้ไขการออกกำลังกาย (PUT) ตรงนี้
-app.put("/api/exercises/:id", async (req: Request, res: Response) => {
-  const { id } = req.params;
-  const { activityName, caloriesBurned } = req.body;
-  try {
-    await pool.query(
-      "UPDATE exercises SET activity_name = ?, calories_burned = ? WHERE id = ?",
-      [activityName, caloriesBurned, id],
-    );
-    res.json({ message: "อัปเดตข้อมูลสำเร็จ" });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "อัปเดตล้มเหลว" });
-  }
-});
-
-app.delete("/api/exercises/:id", async (req, res) => {
-  const { id } = req.params;
-  try {
-    const [result] = await pool.query("DELETE FROM exercises WHERE id = ?", [
-      id,
-    ]);
-    if ((result as any).affectedRows === 0) {
-      return res.status(404).json({ error: "ไม่พบข้อมูลที่ต้องการลบ" });
-    }
-    res.json({ message: "ลบข้อมูลสำเร็จ" });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "ลบข้อมูลไม่สำเร็จ" });
-  }
-});
-
-// 🌟 ย้าย API Calendar ขึ้นมาไว้ตรงนี้ (ก่อน app.listen)
-app.get("/api/calendar", async (req: Request, res: Response) => {
-  try {
-    const [meals]: any = await pool.query(
-      "SELECT DATE_FORMAT(meal_date, '%Y-%m-%d') as date, SUM(calories) as total_cal FROM meals GROUP BY meal_date",
-    );
-
-    // 🌟 แก้จาก daily_water เป็น water_logs
-    const [water]: any = await pool.query(
-      "SELECT DATE_FORMAT(log_date, '%Y-%m-%d') as date, glasses FROM water_logs",
-    );
-
-    // 🌟 แก้จาก log_date เป็น exercise_date
-    const [exercises]: any = await pool.query(
-      "SELECT DATE_FORMAT(exercise_date, '%Y-%m-%d') as date, SUM(calories_burned) as total_burned FROM exercises GROUP BY exercise_date",
-    );
-
-    // 🌟 ดึงข้อมูลจาก daily_macros (ต้องมั่นใจว่าสร้าง Table นี้ในฐานข้อมูลแล้วนะครับ)
-    const [macros]: any = await pool.query(
-      "SELECT DATE_FORMAT(log_date, '%Y-%m-%d') as date, protein, carbs, fats FROM daily_macros",
-    );
-
-    // ส่งข้อมูลทั้งหมดกลับไป
-    res.json({ meals, water, exercises, macros });
-  } catch (error) {
-    console.error("Calendar Error: ", error); // พ่น Error ใส่ Log เพื่อให้เรารู้ว่าผิดที่ไหน
-    res.status(500).json({ error: "Failed to fetch calendar data" });
-  }
-});
-
-// 🌟 API สำหรับดึงข้อมูลโปรตีน
-app.get("/api/protein", async (req, res) => {
-  const { date } = req.query;
-  try {
-    const [rows]: any = await pool.query(
-      "SELECT total_grams FROM daily_protein WHERE log_date = ?",
-      [date],
-    );
-    res.json({ grams: rows.length > 0 ? rows[0].total_grams : 0 });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Database error" });
+    sendServerError(res, "GET /api/macros", err);
   }
 });
 
-// 🌟 API สำหรับบันทึก/อัปเดตโปรตีน
-app.post("/api/protein", async (req, res) => {
-  const { date, grams } = req.body;
-  try {
-    await pool.query(
-      "INSERT INTO daily_protein (log_date, total_grams) VALUES (?, ?) ON DUPLICATE KEY UPDATE total_grams = ?",
-      [date, grams, grams],
-    );
-    res.json({ success: true });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Database error" });
-  }
-});
-
-// 🌟 API สำหรับดึงข้อมูลตารางออกกำลังกายทั้งหมด
-app.get("/api/workout-plans", async (req, res) => {
-  try {
-    const [rows]: any = await pool.query(
-      "SELECT day_index, plan_data FROM workout_plans",
-    );
-    res.json(rows);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Database error" });
-  }
-});
-
-// 2. บันทึก/อัปเดตตารางออกกำลังกาย (รายวัน)
-app.post("/api/workout-plans", async (req, res) => {
-  const { dayIndex, planData } = req.body;
-  try {
-    await pool.query(
-      "INSERT INTO workout_plans (day_index, plan_data) VALUES (?, ?) ON DUPLICATE KEY UPDATE plan_data = ?",
-      [dayIndex, JSON.stringify(planData), JSON.stringify(planData)],
-    );
-    res.json({ success: true });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Database error" });
-  }
-});
-
-app.get("/api/weight", async (req, res) => {
-  try {
-    const [rows]: any = await pool.query(
-      "SELECT DATE_FORMAT(log_date, '%Y-%m-%d') as date, weight FROM weight_logs ORDER BY log_date ASC",
-    );
-    res.json(rows);
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Database error" });
-  }
-});
-
-// 2. บันทึกหรืออัปเดตน้ำหนักรายวัน
-app.post("/api/weight", async (req, res) => {
-  const { date, weight } = req.body;
-  try {
-    await pool.query(
-      "INSERT INTO weight_logs (log_date, weight) VALUES (?, ?) ON DUPLICATE KEY UPDATE weight = ?",
-      [date, weight, weight],
-    );
-    res.json({ success: true });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Database error" });
-  }
-});
-
-// ----------------------------------------
-// ⚙️ API สำหรับจัดการการตั้งค่าเป้าหมาย (Settings)
-// ----------------------------------------
-
-// ดึงข้อมูลการตั้งค่า
-app.get("/api/settings", async (req: Request, res: Response) => {
-  try {
-    // ดึงข้อมูล user id 1 (เพราะเราใช้คนเดียว)
-    const [rows]: any = await pool.query(
-      "SELECT * FROM user_settings WHERE id = 1",
-    );
-    if (rows.length === 0) {
-      // ถ้ายังไม่มีข้อมูลใน DB ให้ส่งค่า Default กลับไป
-      res.json({
-        cal_goal: 1400,
-        protein_goal: 140,
-        water_goal: 8,
-        current_weight: 0,
-        target_weight: 0,
-      });
-    } else {
-      res.json(rows[0]);
-    }
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "ดึงข้อมูลการตั้งค่าไม่สำเร็จ" });
-  }
-});
-
-// บันทึก/อัปเดตการตั้งค่า
-// 🌟 API บันทึก Settings (แก้ไขให้เซฟ Carbs & Fats ได้แล้ว)
-app.post("/api/settings", async (req: Request, res: Response) => {
-  const {
-    cal_goal,
-    protein_goal,
-    carbs_goal,
-    fats_goal,
-    water_goal,
-    current_weight,
-    target_weight,
-  } = req.body;
-  try {
-    await pool.query(
-      `
-      INSERT INTO user_settings (id, cal_goal, protein_goal, carbs_goal, fats_goal, water_goal, current_weight, target_weight)
-      VALUES (1, ?, ?, ?, ?, ?, ?, ?)
-      ON DUPLICATE KEY UPDATE 
-        cal_goal = VALUES(cal_goal),
-        protein_goal = VALUES(protein_goal),
-        carbs_goal = VALUES(carbs_goal),
-        fats_goal = VALUES(fats_goal),
-        water_goal = VALUES(water_goal),
-        current_weight = VALUES(current_weight),
-        target_weight = VALUES(target_weight)
-    `,
-      [
-        cal_goal,
-        protein_goal,
-        carbs_goal,
-        fats_goal,
-        water_goal,
-        current_weight,
-        target_weight,
-      ],
-    );
-    res.json({ message: "บันทึกการตั้งค่าสำเร็จ" });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "บันทึกการตั้งค่าไม่สำเร็จ" });
-  }
-});
-// ดึงข้อมูล Macros รายวัน
-app.get("/api/macros", async (req: Request, res: Response) => {
-  const date = req.query.date;
-  try {
-    const [rows]: any = await pool.query(
-      "SELECT * FROM daily_macros WHERE log_date = ?",
-      [date],
-    );
-    if (rows.length === 0) {
-      res.json({ protein: 0, carbs: 0, fats: 0 });
-    } else {
-      res.json(rows[0]);
-    }
-  } catch (error) {
-    res.status(500).json({ error: "ดึงข้อมูล Macros ไม่สำเร็จ" });
-  }
-});
-
-// บันทึก/อัปเดตข้อมูล Macros รายวัน
 app.post("/api/macros", async (req: Request, res: Response) => {
-  const { date, protein, carbs, fats } = req.body;
   try {
-    await pool.query(
-      `
-      INSERT INTO daily_macros (log_date, protein, carbs, fats)
-      VALUES (?, ?, ?, ?)
-      ON DUPLICATE KEY UPDATE 
-        protein = VALUES(protein),
-        carbs = VALUES(carbs),
-        fats = VALUES(fats)
-    `,
-      [date, protein, carbs, fats],
+    const body = req.body || {};
+    const logDate = body.log_date ?? body.date;
+    if (!isValidDate(logDate)) {
+      res.status(400).json({ error: "กรุณาระบุวันที่ให้ถูกต้อง (YYYY-MM-DD)" });
+      return;
+    }
+
+    const protein = toSafeInt(body.protein, 0, 2000);
+    const carbs = toSafeInt(body.carbs, 0, 3000);
+    const fats = toSafeInt(body.fats, 0, 1000);
+
+    await db.query(
+      `INSERT INTO daily_macros (log_date, protein, carbs, fats)
+       VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         protein = VALUES(protein),
+         carbs = VALUES(carbs),
+         fats = VALUES(fats)`,
+      [logDate, protein, carbs, fats]
     );
-    res.json({ message: "อัปเดต Macros สำเร็จ" });
-  } catch (error) {
-    res.status(500).json({ error: "บันทึก Macros ไม่สำเร็จ" });
+
+    res.json({ log_date: logDate, protein, carbs, fats, message: "บันทึกสารอาหารเรียบร้อย" });
+  } catch (err) {
+    sendServerError(res, "POST /api/macros", err);
   }
 });
 
-// 🌟 บรรทัด app.listen ต้องอยู่ล่างสุดเสมอ!
-app.listen(port, () => {
-  console.log(`Backend Server is running on http://localhost:${port}`);
+// รองรับเส้นเก่า /api/protein เผื่อมีโค้ดส่วนอื่นเรียก
+app.get("/api/protein", async (req: Request, res: Response) => {
+  try {
+    const dateParam = req.query.date;
+    if (!isValidDate(dateParam)) {
+      res.status(400).json({ error: "กรุณาระบุวันที่ให้ถูกต้อง (YYYY-MM-DD)" });
+      return;
+    }
+    const [rows] = await db.query<RowDataPacket[]>(
+      "SELECT COALESCE(total_grams, 0) AS total_grams FROM daily_protein WHERE log_date = ? LIMIT 1",
+      [dateParam]
+    );
+    const grams = rows.length > 0 ? Number(rows[0].total_grams) : 0;
+    res.json({ log_date: dateParam, total_grams: grams, protein: grams });
+  } catch (err) {
+    sendServerError(res, "GET /api/protein", err);
+  }
+});
+
+app.post("/api/protein", async (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const logDate = body.log_date ?? body.date;
+    if (!isValidDate(logDate)) {
+      res.status(400).json({ error: "กรุณาระบุวันที่ให้ถูกต้อง (YYYY-MM-DD)" });
+      return;
+    }
+    const grams = toSafeInt(body.total_grams ?? body.protein ?? body.grams, 0, 2000);
+
+    const [existing] = await db.query<RowDataPacket[]>(
+      "SELECT id FROM daily_protein WHERE log_date = ? LIMIT 1",
+      [logDate]
+    );
+    if (existing.length > 0) {
+      await db.query("UPDATE daily_protein SET total_grams = ? WHERE id = ?", [
+        grams,
+        existing[0].id,
+      ]);
+    } else {
+      await db.query("INSERT INTO daily_protein (log_date, total_grams) VALUES (?, ?)", [
+        logDate,
+        grams,
+      ]);
+    }
+
+    // ซิงค์เข้า daily_macros ด้วย
+    await db.query(
+      `INSERT INTO daily_macros (log_date, protein, carbs, fats)
+       VALUES (?, ?, 0, 0)
+       ON DUPLICATE KEY UPDATE protein = VALUES(protein)`,
+      [logDate, grams]
+    );
+
+    res.json({ log_date: logDate, total_grams: grams, message: "บันทึกโปรตีนเรียบร้อย" });
+  } catch (err) {
+    sendServerError(res, "POST /api/protein", err);
+  }
+});
+
+// =========================================================
+// 9. USER SETTINGS API (ตาราง user_settings)
+//    คอลัมน์จริง: id, cal_goal, protein_goal, water_goal,
+//    current_weight, target_weight, carbs_goal, fats_goal
+// =========================================================
+app.get("/api/settings", async (_req: Request, res: Response) => {
+  try {
+    const [rows] = await db.query<RowDataPacket[]>(
+      `SELECT id,
+              COALESCE(cal_goal, 1400) AS cal_goal,
+              COALESCE(protein_goal, 140) AS protein_goal,
+              COALESCE(carbs_goal, 150) AS carbs_goal,
+              COALESCE(fats_goal, 50) AS fats_goal,
+              COALESCE(water_goal, 6) AS water_goal,
+              COALESCE(current_weight, 80) AS current_weight,
+              COALESCE(target_weight, 73) AS target_weight
+       FROM user_settings
+       WHERE id = 1
+       LIMIT 1`
+    );
+
+    if (rows.length > 0) {
+      res.json(rows[0]);
+      return;
+    }
+
+    res.json({
+      id: 1,
+      cal_goal: 1400,
+      protein_goal: 140,
+      carbs_goal: 150,
+      fats_goal: 50,
+      water_goal: 6,
+      current_weight: 80,
+      target_weight: 73,
+    });
+  } catch (err) {
+    sendServerError(res, "GET /api/settings", err);
+  }
+});
+
+const saveSettingsHandler = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const body = req.body || {};
+
+    // ดึงค่าเดิมมาก่อน เผื่อหน้าอื่นส่งมาอัปเดตแค่บางฟิลด์ จะได้ไม่ทับค่าคาร์บ/ไขมันเป็น 0
+    const [existingRows] = await db.query<RowDataPacket[]>(
+      "SELECT * FROM user_settings WHERE id = 1 LIMIT 1"
+    );
+    const prev = existingRows[0] || {};
+
+    const calGoal = toSafeInt(body.cal_goal ?? prev.cal_goal ?? 1400, 500, 15000);
+    const proteinGoal = toSafeInt(body.protein_goal ?? prev.protein_goal ?? 140, 0, 1000);
+    const carbsGoal = toSafeInt(body.carbs_goal ?? prev.carbs_goal ?? 150, 0, 2000);
+    const fatsGoal = toSafeInt(body.fats_goal ?? prev.fats_goal ?? 50, 0, 1000);
+    const waterGoal = toSafeInt(body.water_goal ?? prev.water_goal ?? 6, 1, 30);
+    const currentWeight = toSafeFloat(body.current_weight ?? prev.current_weight ?? 80, 0, 300);
+    const targetWeight = toSafeFloat(body.target_weight ?? prev.target_weight ?? 73, 0, 300);
+
+    await db.query(
+      `INSERT INTO user_settings
+        (id, cal_goal, protein_goal, carbs_goal, fats_goal, water_goal, current_weight, target_weight)
+       VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         cal_goal = VALUES(cal_goal),
+         protein_goal = VALUES(protein_goal),
+         carbs_goal = VALUES(carbs_goal),
+         fats_goal = VALUES(fats_goal),
+         water_goal = VALUES(water_goal),
+         current_weight = VALUES(current_weight),
+         target_weight = VALUES(target_weight)`,
+      [calGoal, proteinGoal, carbsGoal, fatsGoal, waterGoal, currentWeight, targetWeight]
+    );
+
+    res.json({
+      id: 1,
+      cal_goal: calGoal,
+      protein_goal: proteinGoal,
+      carbs_goal: carbsGoal,
+      fats_goal: fatsGoal,
+      water_goal: waterGoal,
+      current_weight: currentWeight,
+      target_weight: targetWeight,
+      message: "บันทึกการตั้งค่าเรียบร้อย",
+    });
+  } catch (err) {
+    sendServerError(res, "SAVE /api/settings", err);
+  }
+};
+
+app.post("/api/settings", saveSettingsHandler);
+app.put("/api/settings", saveSettingsHandler);
+
+// =========================================================
+// 10. WORKOUT PLANS API (ตาราง workout_plans: day_index, plan_data)
+//     แก้ Error 404 ทั้ง GET / POST / PUT
+// =========================================================
+app.get("/api/workout-plans", async (_req: Request, res: Response) => {
+  try {
+    const [rows] = await db.query<RowDataPacket[]>(
+      "SELECT day_index, plan_data FROM workout_plans ORDER BY day_index ASC"
+    );
+    res.json(rows);
+  } catch (err) {
+    sendServerError(res, "GET /api/workout-plans", err);
+  }
+});
+
+const saveWorkoutHandler = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const rawDay = req.params.day_index ?? req.body?.day_index;
+    const dayIndex = Number(rawDay);
+    if (!Number.isInteger(dayIndex) || dayIndex < 0 || dayIndex > 6) {
+      res.status(400).json({ error: "day_index ต้องเป็นตัวเลข 0 ถึง 6 เท่านั้น" });
+      return;
+    }
+
+    const planData = req.body?.plan_data;
+    if (!planData || typeof planData !== "object") {
+      res.status(400).json({ error: "ข้อมูล plan_data ไม่ถูกต้อง" });
+      return;
+    }
+
+    await db.query(
+      `INSERT INTO workout_plans (day_index, plan_data)
+       VALUES (?, ?)
+       ON DUPLICATE KEY UPDATE plan_data = VALUES(plan_data)`,
+      [dayIndex, JSON.stringify(planData)]
+    );
+
+    res.json({ day_index: dayIndex, message: "บันทึกตารางออกกำลังกายเรียบร้อย" });
+  } catch (err) {
+    sendServerError(res, "SAVE /api/workout-plans", err);
+  }
+};
+
+app.post("/api/workout-plans", saveWorkoutHandler);
+app.put("/api/workout-plans/:day_index", saveWorkoutHandler);
+
+// =========================================================
+// 11. WEIGHT LOGS API (ตาราง weight_logs)
+//     รองรับทั้ง /api/weights และ /api/weight กัน 404
+// =========================================================
+const getWeightsHandler = async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const [rows] = await db.query<RowDataPacket[]>(
+      `SELECT id,
+              DATE_FORMAT(log_date, '%Y-%m-%d') AS log_date,
+              weight
+       FROM weight_logs
+       ORDER BY log_date ASC, id ASC`
+    );
+    res.json(rows);
+  } catch (err) {
+    sendServerError(res, "GET /api/weights", err);
+  }
+};
+
+const saveWeightHandler = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const body = req.body || {};
+    const logDate = body.log_date ?? body.date;
+    const weight = toSafeFloat(body.weight, 20, 300);
+
+    if (!isValidDate(logDate) || weight < 20) {
+      res.status(400).json({ error: "กรุณาระบุวันที่และน้ำหนักให้ถูกต้อง" });
+      return;
+    }
+
+    const [existing] = await db.query<RowDataPacket[]>(
+      "SELECT id FROM weight_logs WHERE log_date = ? LIMIT 1",
+      [logDate]
+    );
+
+    if (existing.length > 0) {
+      await db.query("UPDATE weight_logs SET weight = ? WHERE id = ?", [weight, existing[0].id]);
+    } else {
+      await db.query("INSERT INTO weight_logs (log_date, weight) VALUES (?, ?)", [
+        logDate,
+        weight,
+      ]);
+    }
+
+    res.status(201).json({ log_date: logDate, weight, message: "บันทึกน้ำหนักเรียบร้อย" });
+  } catch (err) {
+    sendServerError(res, "POST /api/weights", err);
+  }
+};
+
+const deleteWeightHandler = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = toSafeId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: "ID ไม่ถูกต้อง" });
+      return;
+    }
+
+    await db.query("DELETE FROM weight_logs WHERE id = ?", [id]);
+    res.json({ message: "ลบรายการน้ำหนักเรียบร้อย" });
+  } catch (err) {
+    sendServerError(res, "DELETE /api/weights/:id", err);
+  }
+};
+
+app.get("/api/weights", getWeightsHandler);
+app.get("/api/weight", getWeightsHandler);
+app.post("/api/weights", saveWeightHandler);
+app.post("/api/weight", saveWeightHandler);
+app.delete("/api/weights/:id", deleteWeightHandler);
+app.delete("/api/weight/:id", deleteWeightHandler);
+
+// =========================================================
+// 12. CALENDAR & TRENDS AGGREGATION API
+// =========================================================
+app.get("/api/calendar", async (_req: Request, res: Response) => {
+  try {
+    const [mealRows] = await db.query<RowDataPacket[]>(
+      `SELECT DATE_FORMAT(meal_date, '%Y-%m-%d') AS date,
+              COALESCE(SUM(calories), 0) AS total_calories
+       FROM meals
+       GROUP BY DATE_FORMAT(meal_date, '%Y-%m-%d')`
+    );
+
+    const [exerciseRows] = await db.query<RowDataPacket[]>(
+      `SELECT DATE_FORMAT(exercise_date, '%Y-%m-%d') AS date,
+              COALESCE(SUM(calories_burned), 0) AS total_burned
+       FROM exercises
+       GROUP BY DATE_FORMAT(exercise_date, '%Y-%m-%d')`
+    );
+
+    const [waterRows] = await db.query<RowDataPacket[]>(
+      `SELECT DATE_FORMAT(log_date, '%Y-%m-%d') AS date,
+              COALESCE(glasses, 0) AS glasses
+       FROM water_logs`
+    );
+
+    const [macroRows] = await db.query<RowDataPacket[]>(
+      `SELECT DATE_FORMAT(log_date, '%Y-%m-%d') AS date,
+              COALESCE(protein, 0) AS protein,
+              COALESCE(carbs, 0) AS carbs,
+              COALESCE(fats, 0) AS fats
+       FROM daily_macros`
+    );
+
+    const [proteinRows] = await db.query<RowDataPacket[]>(
+      `SELECT DATE_FORMAT(log_date, '%Y-%m-%d') AS date,
+              COALESCE(total_grams, 0) AS protein
+       FROM daily_protein`
+    );
+
+    res.json({
+      meals: mealRows,
+      exercises: exerciseRows,
+      water: waterRows,
+      macros: macroRows,
+      protein: proteinRows,
+    });
+  } catch (err) {
+    sendServerError(res, "GET /api/calendar", err);
+  }
+});
+
+// =========================================================
+// 13. GLOBAL 404 & ERROR HANDLER
+// =========================================================
+app.use("/api/", (_req: Request, res: Response) => {
+  res.status(404).json({ error: "ไม่พบ API เส้นทางนี้" });
+});
+
+const globalErrorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
+  if (err instanceof Error && err.message === "Not allowed by CORS") {
+    res.status(403).json({ error: "CORS policy blocked this request" });
+    return;
+  }
+  console.error("[UNHANDLED ERROR]:", err);
+  res.status(500).json({ error: "เกิดข้อผิดพลาดภายในเซิร์ฟเวอร์" });
+};
+app.use(globalErrorHandler);
+
+// =========================================================
+// 14. START SERVER
+// =========================================================
+app.listen(PORT, () => {
+  console.log(`🚀 My-Food Diary API running on port ${PORT}`);
 });
