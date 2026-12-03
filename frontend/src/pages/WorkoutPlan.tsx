@@ -113,20 +113,13 @@ export default function WorkoutPlan() {
     setPlans((prev) => ({ ...prev, [dayIdx]: nextPlan }));
     setSaving(true);
     try {
-      await axios.post(`${API_BASE}/api/workout-plans`, {
+      await axios.put(`${API_BASE}/api/workout-plans/${dayIdx}`, {
         day_index: dayIdx,
         plan_data: nextPlan,
       });
       if (showToast) toast.success("บันทึกตารางออกกำลังกายลงฐานข้อมูลแล้ว ✅");
     } catch {
-      try {
-        await axios.put(`${API_BASE}/api/workout-plans/${dayIdx}`, {
-          plan_data: nextPlan,
-        });
-        if (showToast) toast.success("บันทึกตารางออกกำลังกายลงฐานข้อมูลแล้ว ✅");
-      } catch {
-        toast.error("บันทึกข้อมูลไม่สำเร็จ ลองใหม่อีกครั้งนะ");
-      }
+      toast.error("บันทึกข้อมูลไม่สำเร็จ ลองใหม่อีกครั้งนะ");
     } finally {
       setSaving(false);
     }
