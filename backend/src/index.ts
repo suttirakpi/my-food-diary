@@ -89,7 +89,7 @@ app.use(
   })
 );
 
-app.use(express.json({ limit: "100kb" }));
+app.use(express.json({ limit: "3mb" }));
 
 const apiLimiter = rateLimit({
   windowMs: 60 * 1000, // 1 นาที
@@ -913,6 +913,120 @@ app.get("/api/calendar", async (_req: Request, res: Response) => {
     });
   } catch (err) {
     sendServerError(res, "GET /api/calendar", err);
+  }
+});
+
+// =========================================================
+// AI FOOD ESTIMATOR (พิมพ์ข้อความหรือส่งรูปให้ Gemini ประเมิน Macros)
+// =========================================================
+const aiLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000, // 10 นาที
+  max: 25, // สูงสุด 25 ครั้ง / 10 นาที ป้องกันยิงรัวจนเกินโควต้าฟรี
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "ใช้ AI วิเคราะห์ถี่เกินไป กรุณารอสักครู่แล้วลองใหม่" },
+});
+
+app.post("/api/ai/estimate-meal", aiLimiter, async (req: Request, res: Response) => {
+  try {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      res.status(503).json({ error: "ยังไม่ได้ตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์" });
+      return;
+    }
+
+    const text = toSafeText(req.body?.text, 300);
+    const imageBase64 = typeof req.body?.imageBase64 === "string" ? req.body.imageBase64 : "";
+    const mimeType =
+      typeof req.body?.mimeType === "string" && req.body.mimeType.startsWith("image/")
+        ? req.body.mimeType
+        : "image/jpeg";
+
+    if (!text && !imageBase64) {
+      res.status(400).json({ error: "กรุณาพิมพ์ชื่อเมนูหรือแนบรูปภาพอาหารก่อน" });
+      return;
+    }
+
+    const prompt = `คุณคือนักโภชนาการผู้เชี่ยวชาญอาหารไทย อาหารคลีน อาหารตามสั่ง และสินค้า 7-Eleven ประเทศไทย
+ประเมินพลังงานและสารอาหารของมื้ออาหารจากข้อความและ/หรือรูปภาพที่ให้มาให้แม่นยำสมเหตุสมผลที่สุด
+ตอบกลับเป็น JSON Object เดียวเท่านั้น (ห้ามใส่ข้อความนอก JSON) ตามโครงสร้างนี้เป๊ะๆ:
+{
+  "main_dish": "ชื่อเมนูสั้นกระชับภาษาไทย",
+  "item_type": "อาหาร" หรือ "เครื่องดื่ม" หรือ "ขนม",
+  "calories": ตัวเลขจำนวนเต็ม (kcal),
+  "protein": ตัวเลขจำนวนเต็ม (กรัม),
+  "carbs": ตัวเลขจำนวนเต็ม (กรัม),
+  "fats": ตัวเลขจำนวนเต็ม (กรัม),
+  "note": "อธิบายแยกส่วนประกอบและเหตุผลสั้นๆ 1 บรรทัดภาษาไทย"
+}`;
+
+    const parts: Array<Record<string, unknown>> = [
+      {
+        text: text
+          ? `${prompt}\n\nรายละเอียดเพิ่มเติมจากผู้ใช้: ${text}`
+          : prompt,
+      },
+    ];
+
+    if (imageBase64) {
+      const pureBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "");
+      parts.push({
+        inline_data: {
+          mime_type: mimeType,
+          data: pureBase64,
+        },
+      });
+    }
+
+    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+
+    const aiRes = await fetch(geminiUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts }],
+        generationConfig: {
+          responseMimeType: "application/json",
+          temperature: 0.2,
+        },
+      }),
+    });
+
+    if (!aiRes.ok) {
+      const errDetail = await aiRes.text();
+      console.error("[GEMINI API ERROR]", aiRes.status, errDetail);
+      res.status(502).json({ error: "เชื่อมต่อ AI ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง" });
+      return;
+    }
+
+    const aiJson = (await aiRes.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+
+    const rawText = (aiJson.candidates?.[0]?.content?.parts?.[0]?.text || "{}")
+      .replace(/^```json\s*/i, "")
+      .replace(/^```\s*/i, "")
+      .replace(/```$/i, "")
+      .trim();
+
+    const parsed = JSON.parse(rawText) as Record<string, unknown>;
+
+    const rawItemType = toSafeText(parsed.item_type, 30, "อาหาร");
+    const safeItemType = ["อาหาร", "เครื่องดื่ม", "ขนม"].includes(rawItemType)
+      ? rawItemType
+      : "อาหาร";
+
+    res.json({
+      main_dish: toSafeText(parsed.main_dish, 120, text || "เมนูจากรูปภาพ"),
+      item_type: safeItemType,
+      calories: toSafeInt(parsed.calories, 0, 5000),
+      protein: toSafeInt(parsed.protein, 0, 300),
+      carbs: toSafeInt(parsed.carbs, 0, 600),
+      fats: toSafeInt(parsed.fats, 0, 300),
+      note: toSafeText(parsed.note, 220, "ประเมินโดย AI"),
+    });
+  } catch (err) {
+    sendServerError(res, "POST /api/ai/estimate-meal", err);
   }
 });
 

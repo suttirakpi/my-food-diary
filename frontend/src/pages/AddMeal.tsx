@@ -1,12 +1,11 @@
 // frontend/src/pages/AddMeal.tsx
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import axios from "axios";
 import toast from "react-hot-toast";
 import AppLayout from "../components/AppLayout";
+import AiFoodEstimator, { type AiEstimateResult } from "../components/AiFoodEstimator";
+import { api } from "../lib/api";
 import styles from "./AddMeal.module.css";
-
-const API_BASE = "https://my-food-diary-n1tf.onrender.com";
 
 interface QuickPreset {
   food_name: string;
@@ -80,17 +79,17 @@ export default function AddMeal() {
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
-  // ดึงเมนูที่เคยบันทึกไว้ล่าสุดมาเป็นปุ่ม Quick-Pick (ถ้าไม่มีใช้ DEFAULT_PRESETS)
+  // ดึงเมนูที่เคยบันทึกไว้ล่าสุดมาเป็นปุ่ม Quick-Pick
   useEffect(() => {
     const fetchRecent = async () => {
       setIsLoading(true);
       try {
-        const res = await axios.get(`${API_BASE}/api/meals`);
+        const res = await api.get("/api/meals");
         if (Array.isArray(res.data) && res.data.length > 0) {
           const seen = new Set<string>();
           const dynamicList: QuickPreset[] = [];
           for (const row of res.data) {
-            const name = String(row.food_name || row.name || "").trim();
+            const name = String(row.main_dish || row.food_name || row.name || "").trim();
             if (!name || seen.has(name)) continue;
             seen.add(name);
             dynamicList.push({
@@ -103,7 +102,6 @@ export default function AddMeal() {
             });
             if (dynamicList.length >= 4) break;
           }
-          // ผสมเมนูที่เคยกินกับเมนูลีนประจำ
           const merged = [...dynamicList];
           for (const preset of DEFAULT_PRESETS) {
             if (!seen.has(preset.food_name) && merged.length < 6) {
@@ -113,7 +111,7 @@ export default function AddMeal() {
           setRecentPresets(merged);
         }
       } catch {
-        // ใช้ DEFAULT_PRESETS ต่อไปได้เงียบๆ
+        // ใช้ DEFAULT_PRESETS ต่อไปได้
       } finally {
         setIsLoading(false);
       }
@@ -134,6 +132,16 @@ export default function AddMeal() {
     setCarbs(String(preset.carbs));
     setFats(String(preset.fats));
     toast.success(`เติมข้อมูล "${preset.food_name}" ให้แล้ว ✨`);
+  };
+
+  // 🌟 ฟังก์ชันรับค่าจาก AI แล้วเติมลงช่องฟอร์มอัตโนมัติ
+  const handleApplyAiEstimate = (result: AiEstimateResult) => {
+    setFoodName(result.main_dish);
+    setItemType(result.item_type);
+    setCalories(String(result.calories));
+    setProtein(String(result.protein));
+    setCarbs(String(result.carbs));
+    setFats(String(result.fats));
   };
 
   const pNum = Math.max(0, Number(protein || 0));
@@ -168,25 +176,24 @@ export default function AddMeal() {
         fats: Math.round(fNum),
       };
 
-      await axios.post(`${API_BASE}/api/meals`, mealPayload);
+      await api.post("/api/meals", mealPayload);
 
-      // ซิงค์บวกเพิ่มเข้า daily_macros อัตโนมัติเหมือนระบบเดิม
+      // ซิงค์บวกเพิ่มเข้า daily_macros อัตโนมัติ
       if (pNum > 0 || cNum > 0 || fNum > 0) {
         try {
-          const macroRes = await axios.get(`${API_BASE}/api/macros?date=${mealDate}`);
+          const macroRes = await api.get(`/api/macros?date=${mealDate}`);
           const currentP = Number(macroRes.data?.protein ?? 0);
           const currentC = Number(macroRes.data?.carbs ?? 0);
           const currentF = Number(macroRes.data?.fats ?? 0);
 
-          await axios.post(`${API_BASE}/api/macros`, {
-            date: mealDate,
+          await api.post("/api/macros", {
             log_date: mealDate,
             protein: Math.round(currentP + pNum),
             carbs: Math.round(currentC + cNum),
             fats: Math.round(currentF + fNum),
           });
         } catch {
-          // ไม่ให้ขวางการบันทึกมื้ออาหารหลัก
+          // ไม่ขวางการบันทึกมื้อหลัก
         }
       }
 
@@ -224,6 +231,9 @@ export default function AddMeal() {
         </button>
       </header>
 
+      {/* 🌟 AI Food Estimator (วางไว้ใต้ header ตรงนี้เลย) */}
+      <AiFoodEstimator onApply={handleApplyAiEstimate} />
+
       {/* Quick Pick Bar */}
       <section className={styles.quickPickCard}>
         <div className={styles.quickPickHead}>
@@ -247,7 +257,6 @@ export default function AddMeal() {
 
       {/* Main Form Card */}
       <form className={styles.formCard} onSubmit={handleSubmit}>
-        {/* Date & Time Row */}
         <div className={styles.twoCol}>
           <div className={styles.field}>
             <label htmlFor="mealDate">วันที่บันทึก</label>
@@ -276,7 +285,6 @@ export default function AddMeal() {
           </div>
         </div>
 
-        {/* Meal Time Pill Selector */}
         <div className={styles.field}>
           <label>ช่วงมื้ออาหาร (Meal Time)</label>
           <div className={styles.mealTypeGrid}>
@@ -298,7 +306,6 @@ export default function AddMeal() {
           </div>
         </div>
 
-        {/* Item Type Segmented Control */}
         <div className={styles.field}>
           <label>หมวดหมู่รายการ</label>
           <div className={styles.itemTypeRow}>
@@ -316,7 +323,6 @@ export default function AddMeal() {
           </div>
         </div>
 
-        {/* Food Name & Calories */}
         <div className={styles.foodRow}>
           <div className={styles.fieldGrow}>
             <label htmlFor="foodName">ชื่อเมนูอาหาร / เครื่องดื่ม</label>
@@ -346,7 +352,6 @@ export default function AddMeal() {
           </div>
         </div>
 
-        {/* Macros 3 Pastel Boxes */}
         <div className={styles.macrosBox}>
           <div className={styles.macrosHead}>
             <div>
@@ -407,7 +412,6 @@ export default function AddMeal() {
           </div>
         </div>
 
-        {/* Actions */}
         <div className={styles.footerActions}>
           <button
             type="button"
