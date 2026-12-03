@@ -281,8 +281,8 @@ export default function DailyLog() {
 
     try {
       await axios.put(`${API_BASE}/api/meals/${editingMeal.id}`, {
-        food_name: editMealForm.food_name.trim(),
-        meal_type: editMealForm.meal_type,
+        main_dish: editMealForm.food_name.trim(),
+        category: editMealForm.meal_type,
         item_type: editMealForm.item_type,
         calories: nextCal,
         protein: nextP,

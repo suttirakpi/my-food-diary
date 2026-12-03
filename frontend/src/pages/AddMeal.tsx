@@ -157,19 +157,11 @@ export default function AddMeal() {
     setIsSubmitting(true);
     try {
       const mealPayload = {
-        // รองรับ snake_case
         meal_date: mealDate,
         meal_time: mealTime,
-        meal_type: mealType,
+        main_dish: foodName.trim(),
+        category: mealType,
         item_type: itemType,
-        food_name: foodName.trim(),
-        date: mealDate,
-        mealDate,
-        mealTime,
-        mealType,
-        itemType,
-        foodName: foodName.trim(),
-        name: foodName.trim(),
         calories: Math.round(calNum),
         protein: Math.round(pNum),
         carbs: Math.round(cNum),
